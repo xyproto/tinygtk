@@ -1,0 +1,4 @@
+{
+	global: gtk_*; gdk_*;
+	local: *;
+};
