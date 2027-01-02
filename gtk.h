@@ -24,8 +24,8 @@ typedef struct _GtkWidget GtkWidget, GtkWindow, GtkApplicationWindow, GtkBox,
     GtkProgressBar, GtkScale, GtkRange, GtkPaned, GtkNotebook, GtkPopover,
     GtkPopoverMenu, GtkDropDown, GtkListBox, GtkListBoxRow, GtkFlowBox,
     GtkFlowBoxChild, GtkListView, GtkGridView, GtkColumnView, GtkActionable,
-    GtkRoot, GtkNative,
-    GtkOverlay, GtkOrientable, GtkScrollable, GtkTreeExpander;
+    GtkRoot, GtkNative, GtkOverlay, GtkOrientable, GtkScrollable,
+    GtkTreeExpander;
 typedef struct _GtkApplication GtkApplication;
 typedef struct _GtkEventController GtkEventController, GtkEventControllerKey,
     GtkEventControllerFocus, GtkEventControllerMotion, GtkGesture,

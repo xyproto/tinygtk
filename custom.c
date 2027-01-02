@@ -33,9 +33,9 @@ static void scrollable_init(gpointer i, gpointer d) {
         i, g_param_spec_object(adj[n], NULL, NULL, gtk_adjustment_get_type(),
                                rw | G_PARAM_CONSTRUCT));
     g_object_interface_install_property(
-        i, g_param_spec_enum(pol[n], NULL, NULL,
-                             gtk_scrollable_policy_get_type(),
-                             GTK_SCROLL_MINIMUM, rw));
+        i,
+        g_param_spec_enum(pol[n], NULL, NULL, gtk_scrollable_policy_get_type(),
+                          GTK_SCROLL_MINIMUM, rw));
   }
 }
 GType gtk_scrollable_get_type(void) {
@@ -265,13 +265,14 @@ gboolean gdk_key_event_is_modifier(GdkEvent *e) {
          e->key == XKB_KEY_Mode_switch || e->key == XKB_KEY_Num_Lock;
 }
 GdkScrollDirection gdk_scroll_event_get_direction(GdkEvent *e) {
-  return !e->disc ? GDK_SCROLL_SMOOTH
+  return !e->disc    ? GDK_SCROLL_SMOOTH
          : e->dy < 0 ? GDK_SCROLL_UP
          : e->dy > 0 ? GDK_SCROLL_DOWN
          : e->dx < 0 ? GDK_SCROLL_LEFT
                      : GDK_SCROLL_RIGHT;
 }
-GdkScrollUnit gtk_event_controller_scroll_get_unit(GtkEventControllerScroll *c) {
+GdkScrollUnit
+gtk_event_controller_scroll_get_unit(GtkEventControllerScroll *c) {
   (void)c;
   return tg_event.disc ? GDK_SCROLL_UNIT_WHEEL : GDK_SCROLL_UNIT_SURFACE;
 }

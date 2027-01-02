@@ -187,8 +187,7 @@ static void parse_selector(const char *s, Decl *d, int nd,
         char *name = g_strconcat("#", id, NULL);
         g_ptr_array_add(cl, (gpointer)g_intern_string(name));
         g_free(name);
-      }
-      else if (t == ':')
+      } else if (t == ':')
         pt.state |= state_of(id);
       else if (*id)
         pt.name = g_strdup(id);
@@ -201,9 +200,11 @@ static void parse_selector(const char *s, Decl *d, int nd,
     skip(&s);
   }
   int n = (int)parts->len;
-  Rule r = {
-      .n = n, .parts = (Part *)g_array_free(parts, FALSE), .d = d, .nd = nd,
-      .owner = owner};
+  Rule r = {.n = n,
+            .parts = (Part *)g_array_free(parts, FALSE),
+            .d = d,
+            .nd = nd,
+            .owner = owner};
   if (r.n)
     g_array_append_val(rules, r);
 }

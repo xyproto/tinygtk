@@ -212,9 +212,7 @@ void gtk_editable_set_position(GtkEditable *w, int p) {
   gtk_editable_select_region(w, p, p);
 }
 
-void gtk_entry_set_has_frame(GtkEntry *w, gboolean on) {
-  (void)w, (void)on;
-}
+void gtk_entry_set_has_frame(GtkEntry *w, gboolean on) { (void)w, (void)on; }
 void gtk_entry_set_visibility(GtkEntry *w, gboolean on) {
   ((Edit *)w->p)->password = !on;
   tg_draw(w);

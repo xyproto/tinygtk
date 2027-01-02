@@ -163,7 +163,18 @@ struct _GtkEventController {
   double x, y;
   int actions;
 };
-enum { C_KEY, C_FOCUS, C_MOTION, C_CLICK, C_SHORTCUT, C_DROP, C_DRAG, C_SCROLL, C_ZOOM, C_LAST };
+enum {
+  C_KEY,
+  C_FOCUS,
+  C_MOTION,
+  C_CLICK,
+  C_SHORTCUT,
+  C_DROP,
+  C_DRAG,
+  C_SCROLL,
+  C_ZOOM,
+  C_LAST
+};
 
 struct _GtkShortcutTrigger {
   int n;

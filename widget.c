@@ -253,8 +253,8 @@ static void types(void) {
       "GtkScale",        "GtkPaned",         "GtkNotebook",
       "GtkPopover",      "GtkDropDown",      "GtkListBox",
       "GtkListBoxRow",   "GtkFlowBox",       "GtkFlowBoxChild",
-      "GtkOverlay",      "GtkListView",     "GtkGridView",      "GtkColumnView",
-      "GtkListRow",      "GtkListCell"};
+      "GtkOverlay",      "GtkListView",      "GtkGridView",
+      "GtkColumnView",   "GtkListRow",       "GtkListCell"};
   for (int i = 0; i < K_LAST; i++) {
     GTypeInfo ti = {.class_size = sizeof(GtkWidgetClass),
                     .instance_size = sizeof(struct public_widget),
@@ -1326,9 +1326,7 @@ void gtk_window_maximize(GtkWindow *w) {
   w->win->maximized = 1;
   wl_max(w->win, 1);
 }
-void gtk_window_minimize(GtkWindow *w) {
-  wl_min(w->win);
-}
+void gtk_window_minimize(GtkWindow *w) { wl_min(w->win); }
 
 static gboolean inside(GtkWidget *w, GtkWidget *in) {
   for (; w; w = w->parent)
@@ -1591,8 +1589,7 @@ static const char *cursor_of(GtkWidget *w) {
 }
 void gtk_widget_set_cursor_from_name(GtkWidget *w, const char *name) {
   Win *n = tg_win(w);
-  g_object_set_data(G_OBJECT(w), "tg-cursor",
-                    (gpointer)g_intern_string(name));
+  g_object_set_data(G_OBJECT(w), "tg-cursor", (gpointer)g_intern_string(name));
   if (n && n->hover && inside(n->hover, w))
     wl_cursor(cursor_of(n->hover));
 }
