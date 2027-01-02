@@ -50,6 +50,7 @@ static struct {
   gboolean disc;
   guint32 enter, serial;
   int rate, delay, touch_id;
+  guint buttons;
   guint32 repkey;
   guint rep;
   const char *cursor;
@@ -265,6 +266,8 @@ static void render(Win *w) {
       o->miss = cairo_region_reference(dmg);
     wl_surface_commit(w->surf);
   }
+  if (w->surface)
+    g_signal_emit_by_name(w->surface, "after-paint");
   cairo_region_destroy(dmg);
 }
 
@@ -288,6 +291,8 @@ static void s_enter(void *d, struct wl_surface *s, struct wl_output *o) {
       w->scale = i->scale;
       w->need_layout = TRUE;
       wl_queue(w);
+      if (w->surface)
+        g_object_notify(G_OBJECT(w->surface), "scale");
     }
 }
 static const struct wl_surface_listener s_l = {
@@ -395,22 +400,28 @@ void wl_cursor(const char *kind) {
   }
 }
 
+static const struct {
+  const char *n;
+  guint b;
+} modnames[] = {{XKB_MOD_NAME_SHIFT, GDK_SHIFT_MASK},
+                {XKB_MOD_NAME_CTRL, GDK_CONTROL_MASK},
+                {XKB_MOD_NAME_ALT, GDK_ALT_MASK},
+                {XKB_MOD_NAME_LOGO, GDK_SUPER_MASK}};
+
 static guint mods(void) {
   guint m = 0;
   if (!W.st)
     return 0;
-  static const struct {
-    const char *n;
-    guint b;
-  } t[] = {{XKB_MOD_NAME_SHIFT, GDK_SHIFT_MASK},
-           {XKB_MOD_NAME_CTRL, GDK_CONTROL_MASK},
-           {XKB_MOD_NAME_ALT, GDK_ALT_MASK},
-           {XKB_MOD_NAME_LOGO, GDK_SUPER_MASK}};
-  for (size_t i = 0; i < G_N_ELEMENTS(t); i++)
-    if (xkb_state_mod_name_is_active(W.st, t[i].n, XKB_STATE_MODS_EFFECTIVE) >
-        0)
-      m |= t[i].b;
+  for (size_t i = 0; i < G_N_ELEMENTS(modnames); i++)
+    if (xkb_state_mod_name_is_active(W.st, modnames[i].n,
+                                     XKB_STATE_MODS_EFFECTIVE) > 0)
+      m |= modnames[i].b;
   return m;
+}
+
+static void event(int type, double x, double y) {
+  tg_event = (GdkEvent){
+      .type = type, .x = x, .y = y, .state = mods() | W.buttons << 8};
 }
 
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial,
@@ -421,7 +432,9 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial,
   W.px = wl_fixed_to_double(x);
   W.py = wl_fixed_to_double(y);
   W.cursor = NULL;
+  W.buttons = 0;
   set_cursor();
+  event(GDK_MOTION_NOTIFY, W.px, W.py);
   if (W.pwin)
     in_enter(W.pwin, W.px, W.py);
 }
@@ -440,6 +453,7 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
   (void)d, (void)p, (void)t;
   W.px = wl_fixed_to_double(x);
   W.py = wl_fixed_to_double(y);
+  event(GDK_MOTION_NOTIFY, W.px, W.py);
   if (W.pwin)
     in_motion(W.pwin, W.px, W.py);
 }
@@ -454,8 +468,18 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
           : b == BTN_SIDE   ? 8
           : b == BTN_EXTRA  ? 9
                             : (int)(b - BTN_MOUSE) + 5;
+  event(st ? GDK_BUTTON_PRESS : GDK_BUTTON_RELEASE, W.px, W.py);
+  if (n <= 5)
+    W.buttons = st ? W.buttons | 1u << (n - 1) : W.buttons & ~(1u << (n - 1));
   if (W.pwin)
     in_button(W.pwin, W.px, W.py, n, st, t, mods());
+}
+
+static void scroll(void) {
+  event(GDK_SCROLL, W.px, W.py);
+  tg_event.disc = W.disc;
+  tg_event.dx = W.ax, tg_event.dy = W.ay;
+  in_scroll(W.pwin, W.px, W.py, W.ax, W.ay);
 }
 
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis,
@@ -467,7 +491,7 @@ static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis,
   else
     W.ay += a;
   if (wl_pointer_get_version(p) < 5 && W.pwin) {
-    in_scroll(W.pwin, W.px, W.py, W.ax, W.ay);
+    scroll();
     W.ax = W.ay = 0;
   }
 }
@@ -494,7 +518,7 @@ static void p_v120(void *d, struct wl_pointer *p, uint32_t axis, int32_t n) {
 static void p_frame(void *d, struct wl_pointer *p) {
   (void)d, (void)p;
   if ((W.ax || W.ay) && W.pwin)
-    in_scroll(W.pwin, W.px, W.py, W.ax, W.ay);
+    scroll();
   W.ax = W.ay = 0;
   W.disc = FALSE;
 }
@@ -522,8 +546,10 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
   W.twin = win_of(s);
   W.tx = wl_fixed_to_double(x);
   W.ty = wl_fixed_to_double(y);
+  event(GDK_MOTION_NOTIFY, W.tx, W.ty);
   if (W.twin) {
     in_motion(W.twin, W.tx, W.ty);
+    tg_event.type = GDK_BUTTON_PRESS;
     in_button(W.twin, W.tx, W.ty, 1, TRUE, time, mods());
   }
 }
@@ -535,6 +561,8 @@ static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
     return;
   W.touch_id = -1;
   Win *w = W.twin;
+  event(GDK_BUTTON_RELEASE, W.tx, W.ty);
+  tg_event.state |= GDK_BUTTON1_MASK;
   if (w)
     in_button(w, W.tx, W.ty, 1, FALSE, time, mods());
   if (W.twin)
@@ -549,6 +577,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id,
     return;
   W.tx = wl_fixed_to_double(x);
   W.ty = wl_fixed_to_double(y);
+  event(GDK_MOTION_NOTIFY, W.tx, W.ty);
+  tg_event.state |= GDK_BUTTON1_MASK;
   in_motion(W.twin, W.tx, W.ty);
 }
 
@@ -607,6 +637,12 @@ static void send_key(guint32 code, gboolean first) {
     xkb_state_key_get_utf8(W.st, code, buf, sizeof buf);
   if ((guchar)buf[0] < 32 || buf[0] == 127)
     buf[0] = 0;
+  event(GDK_KEY_PRESS, 0, 0);
+  tg_event.key = sym;
+  for (size_t i = 0; i < G_N_ELEMENTS(modnames); i++)
+    if (xkb_state_mod_index_is_consumed(
+            W.st, code, xkb_keymap_mod_get_index(W.map, modnames[i].n)) > 0)
+      tg_event.consumed |= modnames[i].b;
   if (W.kwin)
     in_key(W.kwin, sym, mods(), buf);
 }
@@ -1073,6 +1109,11 @@ gboolean wl_up(void) {
   return TRUE;
 }
 
+void wl_sync(void) {
+  if (W.dpy)
+    wl_display_flush(W.dpy);
+}
+
 int wl_area(int *w, int *h) {
   if (!wl_up() || !W.outs)
     return 0;
@@ -1102,7 +1143,9 @@ void wl_min(Win *w) {
 void wl_max(Win *w, int state) {
   if (!w->top)
     return;
-  if (state == 2)
+  if (state < 0)
+    xdg_toplevel_unset_fullscreen(w->top);
+  else if (state == 2)
     xdg_toplevel_set_fullscreen(w->top, NULL);
   else if (state)
     xdg_toplevel_set_maximized(w->top);

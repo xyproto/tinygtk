@@ -16,6 +16,7 @@ typedef struct {
   int n;
   Decl *d;
   int nd;
+  gconstpointer owner;
 } Rule;
 
 static GArray *rules;
@@ -161,7 +162,8 @@ static int state_of(const char *s) {
   return 1 << 14;
 }
 
-static void parse_selector(const char *s, Decl *d, int nd) {
+static void parse_selector(const char *s, Decl *d, int nd,
+                           gconstpointer owner) {
   GArray *parts = g_array_new(FALSE, TRUE, sizeof(Part));
   char comb = 0;
   skip(&s);
@@ -181,6 +183,11 @@ static void parse_selector(const char *s, Decl *d, int nd) {
       s += n;
       if (t == '.')
         g_ptr_array_add(cl, (gpointer)g_intern_string(id));
+      else if (t == '#') {
+        char *name = g_strconcat("#", id, NULL);
+        g_ptr_array_add(cl, (gpointer)g_intern_string(name));
+        g_free(name);
+      }
       else if (t == ':')
         pt.state |= state_of(id);
       else if (*id)
@@ -195,12 +202,19 @@ static void parse_selector(const char *s, Decl *d, int nd) {
   }
   int n = (int)parts->len;
   Rule r = {
-      .n = n, .parts = (Part *)g_array_free(parts, FALSE), .d = d, .nd = nd};
+      .n = n, .parts = (Part *)g_array_free(parts, FALSE), .d = d, .nd = nd,
+      .owner = owner};
   if (r.n)
     g_array_append_val(rules, r);
 }
 
-void tg_css_add(const char *p) {
+void tg_css_drop(gconstpointer owner) {
+  for (guint i = rules ? rules->len : 0; i-- > 0;)
+    if (g_array_index(rules, Rule, i).owner == owner)
+      g_array_remove_index(rules, i);
+}
+
+void tg_css_add(const char *p, gconstpointer owner) {
   if (!rules) {
     rules = g_array_new(FALSE, FALSE, sizeof(Rule));
     colors = g_hash_table_new(g_str_hash, g_str_equal);
@@ -238,7 +252,7 @@ void tg_css_add(const char *p) {
     int nd = (int)da->len;
     Decl *dl = (Decl *)g_array_free(da, FALSE);
     for (char **q = ss; *q; q++)
-      parse_selector(*q, dl, nd);
+      parse_selector(*q, dl, nd, owner);
     g_strfreev(ds);
     g_strfreev(ss);
     g_free(sel);
@@ -255,6 +269,21 @@ void tg_css_add(const char *p) {
 gboolean gdk_rgba_parse(GdkRGBA *c, const char *s) {
   unsigned r, g, b;
   double a = 1, fr, fg, fb;
+  if (strchr(s, '%') && g_str_has_prefix(s, "rgb")) {
+    double v[4] = {0, 0, 0, 1};
+    int n = 0;
+    for (const char *p = strchr(s, '('); p && n < 4; p = strchr(p, ','), n++) {
+      char *e;
+      v[n] = g_ascii_strtod(p + 1, &e);
+      if (*e == '%')
+        v[n] /= 100;
+      else if (n < 3)
+        v[n] /= 255;
+      p = e;
+    }
+    *c = (GdkRGBA){(float)v[0], (float)v[1], (float)v[2], (float)v[3]};
+    return n >= 3;
+  }
   if (*s == '#' && strlen(s) >= 7 &&
       sscanf(s + 1, "%2x%2x%2x", &r, &g, &b) == 3)
     ;
@@ -314,7 +343,8 @@ static void apply(Style *s, const Decl *d, double base, const GdkRGBA *parent) {
     s->border = color_of(v, &s->color);
   else if (!strcmp(k, "border-width"))
     s->bw = atoi(v);
-  else if (!strcmp(k, "border") && !strcmp(v, "none"))
+  else if ((!strcmp(k, "border") || !strcmp(k, "outline")) &&
+           !strcmp(v, "none"))
     s->bw = 0;
   else if (!strcmp(k, "border-radius"))
     s->radius = atoi(v);
@@ -349,7 +379,7 @@ static void apply(Style *s, const Decl *d, double base, const GdkRGBA *parent) {
 
 static const char *node_name(GtkWidget *w) {
   if (w->kind == K_WIDGET)
-    return "separator";
+    return G_OBJECT_TYPE(w) == tg_types[K_WIDGET] ? "separator" : "widget";
   static const char *const n[K_LAST] = {[K_WINDOW] = "window",
                                         [K_BOX] = "box",
                                         [K_GRID] = "grid",
@@ -378,6 +408,7 @@ static const char *node_name(GtkWidget *w) {
                                         [K_LISTROW] = "row",
                                         [K_FLOWBOX] = "flowbox",
                                         [K_FLOWCHILD] = "flowboxchild",
+                                        [K_OVERLAY] = "overlay",
                                         [K_LISTVIEW] = "listview",
                                         [K_GRIDVIEW] = "gridview",
                                         [K_COLUMNVIEW] = "columnview",
@@ -456,10 +487,10 @@ static void load_settings(void) {
   if (done)
     return;
   done = TRUE;
-  tg_css_add("");
+  tg_css_add("", NULL);
   int aw = 0, ah = 0;
   wl_area(&aw, &ah);
-  tg_small = aw > 0 && (aw < 480 || ah < 300);
+  tg_small = aw > 0 && MAX(aw, ah) < 512;
   char *user = g_build_filename(g_get_user_config_dir(), "gtk-4.0",
                                 "settings.ini", NULL);
   const char *files[] = {"/etc/gtk-4.0/settings.ini", user};
@@ -484,7 +515,7 @@ static void load_settings(void) {
     fontsize = MIN(fontsize, 7.5);
   GArray *app = rules;
   rules = g_array_new(FALSE, FALSE, sizeof(Rule));
-  tg_css_add(theme);
+  tg_css_add(theme, NULL);
   g_array_append_vals(rules, app->data, app->len);
   g_array_free(app, TRUE);
 }

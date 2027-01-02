@@ -29,11 +29,14 @@ static void tex_fin(GObject *o) {
   g_clear_pointer(&((GdkTexture *)o)->cs, cairo_surface_destroy);
   PARENT_FIN(o);
 }
-static GdkTexture *tex(cairo_surface_t *cs) {
+GType gdk_texture_get_type(void) {
   static GType t;
   if (!t)
     t = reg("GdkTexture", sizeof(GdkTexture), tex_fin);
-  GdkTexture *x = g_object_new(t, NULL);
+  return t;
+}
+static GdkTexture *tex(cairo_surface_t *cs) {
+  GdkTexture *x = g_object_new(GDK_TYPE_TEXTURE, NULL);
   x->cs = cs;
   x->w = cairo_image_surface_get_width(cs);
   x->h = cairo_image_surface_get_height(cs);
@@ -221,6 +224,7 @@ struct _GtkIconTheme {
 struct _GtkCssProvider {
   GObject base;
   char *css;
+  gboolean added;
 };
 static gpointer single(const char *n, gsize size, gpointer *slot) {
   if (!*slot)
@@ -238,6 +242,13 @@ GdkDisplay *gtk_widget_get_display(GtkWidget *w) {
 GdkClipboard *gtk_widget_get_clipboard(GtkWidget *w) {
   (void)w;
   return single("GdkClipboard", sizeof(GdkClipboard), &the_clip);
+}
+GdkClipboard *gdk_display_get_clipboard(GdkDisplay *d) {
+  (void)d;
+  return gtk_widget_get_clipboard(NULL);
+}
+GdkClipboard *gdk_display_get_primary_clipboard(GdkDisplay *d) {
+  return gdk_display_get_clipboard(d);
 }
 GListModel *gdk_display_get_monitors(GdkDisplay *d) {
   static GListStore *s;
@@ -331,19 +342,31 @@ static void css_fin(GObject *o) {
 }
 GtkCssProvider *gtk_css_provider_new(void) {
   static GType t;
-  if (!t)
+  if (!t) {
     t = reg("GtkCssProvider", sizeof(GtkCssProvider), css_fin);
+    g_signal_new("parsing-error", t, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+                 G_TYPE_NONE, 2, G_TYPE_POINTER, G_TYPE_ERROR);
+  }
   return g_object_new(t, NULL);
 }
 void gtk_css_provider_load_from_string(GtkCssProvider *p, const char *css) {
   g_free(p->css);
   p->css = g_strdup(css);
+  if (p->added) {
+    tg_css_drop(p);
+    tg_css_add(p->css, p);
+  }
+}
+char *gtk_css_section_to_string(const GtkCssSection *s) {
+  (void)s;
+  return g_strdup("");
 }
 void gtk_style_context_add_provider_for_display(GdkDisplay *d,
                                                 GtkStyleProvider *p,
                                                 guint prio) {
   (void)d, (void)prio;
-  tg_css_add(p->css ? p->css : "");
+  p->added = TRUE;
+  tg_css_add(p->css ? p->css : "", p);
 }
 GtkIconTheme *gtk_icon_theme_get_for_display(GdkDisplay *d) {
   (void)d;
@@ -527,6 +550,14 @@ void gtk_file_dialog_set_initial_folder(GtkFileDialog *d, GFile *f) {
 void gtk_file_dialog_set_initial_name(GtkFileDialog *d, const char *n) {
   g_free(d->name);
   d->name = g_strdup(n);
+}
+void gtk_file_dialog_set_initial_file(GtkFileDialog *d, GFile *f) {
+  GFile *dir = f ? g_file_get_parent(f) : NULL;
+  char *name = f ? g_file_get_basename(f) : NULL;
+  g_set_object(&d->folder, dir);
+  gtk_file_dialog_set_initial_name(d, name);
+  g_clear_object(&dir);
+  g_free(name);
 }
 void gtk_file_dialog_set_filters(GtkFileDialog *d, GListModel *m) {
   g_set_object(&d->filters, m);

@@ -24,12 +24,13 @@ typedef struct _GtkWidget GtkWidget, GtkWindow, GtkApplicationWindow, GtkBox,
     GtkProgressBar, GtkScale, GtkRange, GtkPaned, GtkNotebook, GtkPopover,
     GtkPopoverMenu, GtkDropDown, GtkListBox, GtkListBoxRow, GtkFlowBox,
     GtkFlowBoxChild, GtkListView, GtkGridView, GtkColumnView, GtkActionable,
-    GtkRoot, GtkNative;
+    GtkRoot, GtkNative,
+    GtkOverlay, GtkOrientable, GtkScrollable, GtkTreeExpander;
 typedef struct _GtkApplication GtkApplication;
 typedef struct _GtkEventController GtkEventController, GtkEventControllerKey,
     GtkEventControllerFocus, GtkEventControllerMotion, GtkGesture,
     GtkGestureSingle, GtkGestureClick, GtkDropTarget, GtkDragSource,
-    GtkShortcutController;
+    GtkShortcutController, GtkEventControllerScroll, GtkGestureZoom;
 typedef struct _GtkShortcut GtkShortcut;
 typedef struct _GtkShortcutTrigger GtkShortcutTrigger;
 typedef struct _GtkShortcutAction GtkShortcutAction;
@@ -51,6 +52,14 @@ typedef struct _GtkStringList GtkStringList;
 typedef struct _GtkStringObject GtkStringObject;
 typedef struct _GtkFilterListModel GtkFilterListModel;
 typedef struct _GtkSortListModel GtkSortListModel;
+typedef struct _GtkSliceListModel GtkSliceListModel;
+typedef struct _GtkTreeListModel GtkTreeListModel;
+typedef struct _GtkTreeListRow GtkTreeListRow;
+typedef struct _GtkTooltip GtkTooltip;
+typedef struct _GtkCssSection GtkCssSection;
+typedef GObject GtkSettings;
+typedef GListModel *(*GtkTreeListModelCreateModelFunc)(gpointer item,
+                                                       gpointer data);
 typedef struct _GtkDirectoryList GtkDirectoryList;
 typedef struct _GtkSelectionModel GtkSelectionModel, GtkSingleSelection,
     GtkMultiSelection, GtkNoSelection;
@@ -67,6 +76,9 @@ typedef struct _GtkScrollInfo GtkScrollInfo;
 
 typedef struct _GdkDisplay GdkDisplay;
 typedef struct _GdkMonitor GdkMonitor;
+typedef struct _GdkSurface GdkSurface, GdkFrameClock;
+typedef struct _GdkEvent GdkEvent;
+typedef struct _GdkEventSequence GdkEventSequence;
 typedef struct _GdkTexture GdkTexture, GdkPaintable;
 typedef struct _GdkClipboard GdkClipboard;
 typedef struct _GdkContentProvider GdkContentProvider;
@@ -76,7 +88,10 @@ typedef struct {
 } GdkRGBA;
 typedef struct {
   int x, y, width, height;
-} GdkRectangle;
+} GdkRectangle, GtkAllocation;
+typedef struct {
+  int width, height;
+} GtkRequisition;
 typedef struct {
   float x, y;
 } graphene_point_t;
@@ -185,6 +200,11 @@ typedef enum {
   GDK_LOCK_MASK = 2,
   GDK_CONTROL_MASK = 4,
   GDK_ALT_MASK = 8,
+  GDK_BUTTON1_MASK = 1 << 8,
+  GDK_BUTTON2_MASK = 1 << 9,
+  GDK_BUTTON3_MASK = 1 << 10,
+  GDK_BUTTON4_MASK = 1 << 11,
+  GDK_BUTTON5_MASK = 1 << 12,
   GDK_SUPER_MASK = 1 << 26
 } GdkModifierType;
 typedef enum {
@@ -195,9 +215,59 @@ typedef enum {
 } GdkDragAction;
 typedef enum {
   GDK_MEMORY_B8G8R8A8_PREMULTIPLIED,
+  GDK_MEMORY_A8R8G8B8_PREMULTIPLIED,
   GDK_MEMORY_R8G8B8A8,
   GDK_MEMORY_R8G8B8A8_PREMULTIPLIED
 } GdkMemoryFormat;
+typedef enum {
+  GDK_MOTION_NOTIFY = 1,
+  GDK_BUTTON_PRESS,
+  GDK_BUTTON_RELEASE,
+  GDK_KEY_PRESS,
+  GDK_SCROLL
+} GdkEventType;
+typedef enum {
+  GDK_SCROLL_UP,
+  GDK_SCROLL_DOWN,
+  GDK_SCROLL_LEFT,
+  GDK_SCROLL_RIGHT,
+  GDK_SCROLL_SMOOTH
+} GdkScrollDirection;
+typedef enum { GDK_SCROLL_UNIT_WHEEL, GDK_SCROLL_UNIT_SURFACE } GdkScrollUnit;
+typedef enum {
+  GTK_EVENT_CONTROLLER_SCROLL_VERTICAL = 1,
+  GTK_EVENT_CONTROLLER_SCROLL_HORIZONTAL = 2,
+  GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES = 3
+} GtkEventControllerScrollFlags;
+typedef enum { GTK_SCROLL_MINIMUM, GTK_SCROLL_NATURAL } GtkScrollablePolicy;
+typedef enum {
+  GTK_SCROLL_NONE,
+  GTK_SCROLL_JUMP,
+  GTK_SCROLL_STEP_BACKWARD,
+  GTK_SCROLL_STEP_FORWARD
+} GtkScrollType;
+typedef enum { GTK_OVERFLOW_VISIBLE, GTK_OVERFLOW_HIDDEN } GtkOverflow;
+typedef enum {
+  GTK_TEXT_DIR_NONE,
+  GTK_TEXT_DIR_LTR,
+  GTK_TEXT_DIR_RTL
+} GtkTextDirection;
+
+#define GTK_WIDGET_ROOM gint64 room[30]
+#ifndef TINYGTK_INTERNAL
+struct _GtkWidget {
+  GInitiallyUnowned base;
+  GTK_WIDGET_ROOM;
+};
+#endif
+typedef struct {
+  GInitiallyUnownedClass parent_class;
+  void (*measure)(GtkWidget *w, GtkOrientation o, int for_size, int *min,
+                  int *nat, int *min_base, int *nat_base);
+  void (*size_allocate)(GtkWidget *w, int width, int height, int baseline);
+  gboolean (*grab_focus)(GtkWidget *w);
+} GtkWidgetClass, GtkBoxClass;
+
 #define GDK_MEMORY_DEFAULT GDK_MEMORY_B8G8R8A8_PREMULTIPLIED
 
 #define GTK_INVALID_LIST_POSITION G_MAXUINT
@@ -246,7 +316,108 @@ typedef enum {
 #define GDK_KEY_w XKB_KEY_w
 #define GDK_KEY_x XKB_KEY_x
 
+#define GDK_KEY_0 XKB_KEY_0
+#define GDK_KEY_1 XKB_KEY_1
+#define GDK_KEY_2 XKB_KEY_2
+#define GDK_KEY_3 XKB_KEY_3
+#define GDK_KEY_4 XKB_KEY_4
+#define GDK_KEY_5 XKB_KEY_5
+#define GDK_KEY_6 XKB_KEY_6
+#define GDK_KEY_7 XKB_KEY_7
+#define GDK_KEY_8 XKB_KEY_8
+#define GDK_KEY_9 XKB_KEY_9
+#define GDK_KEY_B XKB_KEY_B
+#define GDK_KEY_Back XKB_KEY_XF86Back
+#define GDK_KEY_Caps_Lock XKB_KEY_Caps_Lock
+#define GDK_KEY_D XKB_KEY_D
+#define GDK_KEY_E XKB_KEY_E
+#define GDK_KEY_F XKB_KEY_F
+#define GDK_KEY_Forward XKB_KEY_XF86Forward
+#define GDK_KEY_H XKB_KEY_H
+#define GDK_KEY_J XKB_KEY_J
+#define GDK_KEY_K XKB_KEY_K
+#define GDK_KEY_KP_0 XKB_KEY_KP_0
+#define GDK_KEY_KP_1 XKB_KEY_KP_1
+#define GDK_KEY_KP_2 XKB_KEY_KP_2
+#define GDK_KEY_KP_3 XKB_KEY_KP_3
+#define GDK_KEY_KP_4 XKB_KEY_KP_4
+#define GDK_KEY_KP_5 XKB_KEY_KP_5
+#define GDK_KEY_KP_6 XKB_KEY_KP_6
+#define GDK_KEY_KP_7 XKB_KEY_KP_7
+#define GDK_KEY_KP_8 XKB_KEY_KP_8
+#define GDK_KEY_KP_9 XKB_KEY_KP_9
+#define GDK_KEY_KP_Add XKB_KEY_KP_Add
+#define GDK_KEY_KP_Begin XKB_KEY_KP_Begin
+#define GDK_KEY_KP_Delete XKB_KEY_KP_Delete
+#define GDK_KEY_KP_Divide XKB_KEY_KP_Divide
+#define GDK_KEY_KP_Down XKB_KEY_KP_Down
+#define GDK_KEY_KP_End XKB_KEY_KP_End
+#define GDK_KEY_KP_Home XKB_KEY_KP_Home
+#define GDK_KEY_KP_Insert XKB_KEY_KP_Insert
+#define GDK_KEY_KP_Left XKB_KEY_KP_Left
+#define GDK_KEY_KP_Multiply XKB_KEY_KP_Multiply
+#define GDK_KEY_KP_Next XKB_KEY_KP_Next
+#define GDK_KEY_KP_Page_Down XKB_KEY_KP_Page_Down
+#define GDK_KEY_KP_Page_Up XKB_KEY_KP_Page_Up
+#define GDK_KEY_KP_Prior XKB_KEY_KP_Prior
+#define GDK_KEY_KP_Right XKB_KEY_KP_Right
+#define GDK_KEY_KP_Subtract XKB_KEY_KP_Subtract
+#define GDK_KEY_KP_Up XKB_KEY_KP_Up
+#define GDK_KEY_L XKB_KEY_L
+#define GDK_KEY_N XKB_KEY_N
+#define GDK_KEY_Num_Lock XKB_KEY_Num_Lock
+#define GDK_KEY_O XKB_KEY_O
+#define GDK_KEY_P XKB_KEY_P
+#define GDK_KEY_Print XKB_KEY_Print
+#define GDK_KEY_R XKB_KEY_R
+#define GDK_KEY_Scroll_Lock XKB_KEY_Scroll_Lock
+#define GDK_KEY_Shift_L XKB_KEY_Shift_L
+#define GDK_KEY_Shift_R XKB_KEY_Shift_R
+#define GDK_KEY_Super_L XKB_KEY_Super_L
+#define GDK_KEY_T XKB_KEY_T
+#define GDK_KEY_V XKB_KEY_V
+#define GDK_KEY_W XKB_KEY_W
+#define GDK_KEY_Y XKB_KEY_Y
+#define GDK_KEY_apostrophe XKB_KEY_apostrophe
+#define GDK_KEY_asciicircum XKB_KEY_asciicircum
+#define GDK_KEY_b XKB_KEY_b
+#define GDK_KEY_bracketleft XKB_KEY_bracketleft
+#define GDK_KEY_colon XKB_KEY_colon
+#define GDK_KEY_comma XKB_KEY_comma
+#define GDK_KEY_d XKB_KEY_d
+#define GDK_KEY_dollar XKB_KEY_dollar
+#define GDK_KEY_e XKB_KEY_e
+#define GDK_KEY_equal XKB_KEY_equal
+#define GDK_KEY_f XKB_KEY_f
+#define GDK_KEY_h XKB_KEY_h
+#define GDK_KEY_i XKB_KEY_i
+#define GDK_KEY_j XKB_KEY_j
+#define GDK_KEY_k XKB_KEY_k
+#define GDK_KEY_l XKB_KEY_l
+#define GDK_KEY_m XKB_KEY_m
+#define GDK_KEY_minus XKB_KEY_minus
+#define GDK_KEY_n XKB_KEY_n
+#define GDK_KEY_o XKB_KEY_o
+#define GDK_KEY_p XKB_KEY_p
+#define GDK_KEY_plus XKB_KEY_plus
+#define GDK_KEY_question XKB_KEY_question
+#define GDK_KEY_r XKB_KEY_r
+#define GDK_KEY_s XKB_KEY_s
+#define GDK_KEY_semicolon XKB_KEY_semicolon
+#define GDK_KEY_slash XKB_KEY_slash
+#define GDK_KEY_t XKB_KEY_t
+#define GDK_KEY_u XKB_KEY_u
+#define GDK_KEY_y XKB_KEY_y
+
 #define GTK_TYPE_WIDGET (gtk_widget_get_type())
+#define GTK_TYPE_BOX (gtk_box_get_type())
+#define GTK_TYPE_LABEL (gtk_label_get_type())
+#define GTK_TYPE_STACK (gtk_stack_get_type())
+#define GTK_TYPE_ADJUSTMENT (gtk_adjustment_get_type())
+#define GTK_TYPE_BIN_LAYOUT (gtk_bin_layout_get_type())
+#define GTK_TYPE_SCROLLABLE (gtk_scrollable_get_type())
+#define GTK_TYPE_SCROLLABLE_POLICY (gtk_scrollable_policy_get_type())
+#define GDK_TYPE_TEXTURE (gdk_texture_get_type())
 #define GTK_TYPE_WINDOW (gtk_window_get_type())
 #define GTK_TYPE_LIST_BOX (gtk_list_box_get_type())
 #define GTK_TYPE_LIST_BOX_ROW (gtk_list_box_row_get_type())
@@ -255,6 +426,14 @@ typedef enum {
 #define GTK_TYPE_STRING_OBJECT (gtk_string_object_get_type())
 #define GDK_TYPE_FILE_LIST (gdk_file_list_get_type())
 GType gtk_widget_get_type(void);
+GType gtk_box_get_type(void);
+GType gtk_label_get_type(void);
+GType gtk_stack_get_type(void);
+GType gtk_adjustment_get_type(void);
+GType gtk_bin_layout_get_type(void);
+GType gtk_scrollable_get_type(void);
+GType gtk_scrollable_policy_get_type(void);
+GType gdk_texture_get_type(void);
 GType gtk_window_get_type(void);
 GType gtk_list_box_get_type(void);
 GType gtk_list_box_row_get_type(void);
@@ -268,6 +447,16 @@ GQuark gtk_dialog_error_quark(void);
 #define GTK_IS_WIDGET(o) G_TYPE_CHECK_INSTANCE_TYPE((o), GTK_TYPE_WIDGET)
 #define GTK_IS_WINDOW(o) G_TYPE_CHECK_INSTANCE_TYPE((o), GTK_TYPE_WINDOW)
 
+#define GTK_IS_LABEL(o) G_TYPE_CHECK_INSTANCE_TYPE((o), GTK_TYPE_LABEL)
+#define GTK_IS_STACK(o) G_TYPE_CHECK_INSTANCE_TYPE((o), GTK_TYPE_STACK)
+#define GTK_WIDGET_CLASS(c) ((GtkWidgetClass *)(c))
+#define GTK_WIDGET_GET_CLASS(o)                                                \
+  G_TYPE_INSTANCE_GET_CLASS((o), GTK_TYPE_WIDGET, GtkWidgetClass)
+#define GTK_OVERLAY(o) ((GtkOverlay *)(o))
+#define GTK_ORIENTABLE(o) ((GtkOrientable *)(o))
+#define GTK_SCROLLABLE(o) ((GtkScrollable *)(o))
+#define GTK_TREE_EXPANDER(o) ((GtkTreeExpander *)(o))
+#define GTK_TREE_LIST_MODEL(o) ((GtkTreeListModel *)(o))
 #define GTK_WIDGET(o) ((GtkWidget *)(o))
 #define GTK_WINDOW(o) ((GtkWindow *)(o))
 #define GTK_APPLICATION_WINDOW(o) ((GtkWindow *)(o))
@@ -411,6 +600,7 @@ void gtk_window_set_titlebar(GtkWindow *w, GtkWidget *bar);
 void gtk_window_set_transient_for(GtkWindow *w, GtkWindow *parent);
 void gtk_window_fullscreen(GtkWindow *w);
 void gtk_window_maximize(GtkWindow *w);
+void gtk_window_minimize(GtkWindow *w);
 
 GtkWidget *gtk_box_new(GtkOrientation o, int spacing);
 void gtk_box_append(GtkBox *b, GtkWidget *c);
@@ -814,5 +1004,137 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkAlertDialog, g_object_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkFileDialog, g_object_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkFileLauncher, g_object_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkCssProvider, g_object_unref)
+
+double gtk_adjustment_get_lower(GtkAdjustment *a);
+double gtk_adjustment_get_step_increment(GtkAdjustment *a);
+double gtk_adjustment_get_page_increment(GtkAdjustment *a);
+GtkAdjustment *gtk_adjustment_new(double value, double lower, double upper,
+                                  double step, double page_inc, double page);
+void gtk_adjustment_set_lower(GtkAdjustment *a, double v);
+void gtk_adjustment_set_upper(GtkAdjustment *a, double v);
+void gtk_adjustment_set_page_size(GtkAdjustment *a, double v);
+void gtk_adjustment_set_step_increment(GtkAdjustment *a, double v);
+void gtk_adjustment_set_page_increment(GtkAdjustment *a, double v);
+GtkAdjustment *gtk_scrollable_get_hadjustment(GtkScrollable *s);
+GtkAdjustment *gtk_scrollable_get_vadjustment(GtkScrollable *s);
+GtkWidget *gtk_scrolled_window_get_child(GtkScrolledWindow *w);
+void gtk_scrolled_window_set_kinetic_scrolling(GtkScrolledWindow *w,
+                                               gboolean on);
+
+void gtk_widget_class_set_layout_manager_type(GtkWidgetClass *c, GType t);
+GtkTextDirection gtk_widget_get_direction(GtkWidget *w);
+GtkNative *gtk_widget_get_native(GtkWidget *w);
+GdkFrameClock *gtk_widget_get_frame_clock(GtkWidget *w);
+GtkSettings *gtk_widget_get_settings(GtkWidget *w);
+gboolean gtk_widget_get_realized(GtkWidget *w);
+int gtk_widget_get_scale_factor(GtkWidget *w);
+void gtk_widget_get_preferred_size(GtkWidget *w, GtkRequisition *min,
+                                   GtkRequisition *nat);
+void gtk_widget_get_size_request(GtkWidget *w, int *width, int *height);
+gboolean gtk_widget_is_ancestor(GtkWidget *w, GtkWidget *ancestor);
+gboolean gtk_widget_should_layout(GtkWidget *w);
+void gtk_widget_queue_allocate(GtkWidget *w);
+void gtk_widget_size_allocate(GtkWidget *w, const GtkAllocation *a,
+                              int baseline);
+void gtk_widget_set_overflow(GtkWidget *w, GtkOverflow o);
+void gtk_widget_set_name(GtkWidget *w, const char *name);
+void gtk_widget_set_cursor_from_name(GtkWidget *w, const char *name);
+void gtk_widget_set_has_tooltip(GtkWidget *w, gboolean on);
+void gtk_widget_trigger_tooltip_query(GtkWidget *w);
+void gtk_widget_insert_action_group(GtkWidget *w, const char *name,
+                                    GActionGroup *g);
+void gtk_widget_remove_controller(GtkWidget *w, GtkEventController *c);
+void gtk_tooltip_set_text(GtkTooltip *t, const char *text);
+void gtk_tooltip_set_custom(GtkTooltip *t, GtkWidget *w);
+void gtk_tooltip_set_tip_area(GtkTooltip *t, const GdkRectangle *r);
+GtkWidget *gtk_root_get_focus(GtkRoot *r);
+GdkSurface *gtk_native_get_surface(GtkNative *n);
+void gtk_native_get_surface_transform(GtkNative *n, double *x, double *y);
+void gtk_window_set_decorated(GtkWindow *w, gboolean on);
+void gtk_window_unfullscreen(GtkWindow *w);
+void gtk_application_add_window(GtkApplication *a, GtkWindow *w);
+
+void gtk_orientable_set_orientation(GtkOrientable *w, GtkOrientation o);
+GtkWidget *gtk_overlay_new(void);
+void gtk_overlay_set_child(GtkOverlay *w, GtkWidget *c);
+void gtk_stack_add_child(GtkStack *s, GtkWidget *c);
+void gtk_stack_remove(GtkStack *s, GtkWidget *c);
+GtkWidget *gtk_stack_get_visible_child(GtkStack *s);
+void gtk_stack_set_visible_child(GtkStack *s, GtkWidget *c);
+void gtk_label_set_use_markup(GtkLabel *w, gboolean on);
+void gtk_entry_set_has_frame(GtkEntry *w, gboolean on);
+void gtk_entry_set_visibility(GtkEntry *w, gboolean on);
+void gtk_editable_set_editable(GtkEditable *w, gboolean on);
+int gtk_editable_get_position(GtkEditable *w);
+char *gtk_editable_get_chars(GtkEditable *w, int start, int end);
+void gtk_editable_delete_text(GtkEditable *w, int start, int end);
+void gtk_editable_insert_text(GtkEditable *w, const char *t, int len, int *pos);
+
+GtkEventController *
+gtk_event_controller_scroll_new(GtkEventControllerScrollFlags f);
+GtkGesture *gtk_gesture_zoom_new(void);
+GdkEvent *gtk_event_controller_get_current_event(GtkEventController *c);
+GdkScrollUnit gtk_event_controller_scroll_get_unit(GtkEventControllerScroll *c);
+guint gtk_gesture_single_get_current_button(GtkGestureSingle *g);
+GdkEventType gdk_event_get_event_type(GdkEvent *e);
+gboolean gdk_event_get_position(GdkEvent *e, double *x, double *y);
+GdkModifierType gdk_key_event_get_consumed_modifiers(GdkEvent *e);
+gboolean gdk_key_event_is_modifier(GdkEvent *e);
+GdkScrollDirection gdk_scroll_event_get_direction(GdkEvent *e);
+guint gdk_unicode_to_keyval(guint32 c);
+
+gboolean gdk_rgba_equal(gconstpointer a, gconstpointer b);
+char *gdk_rgba_to_string(const GdkRGBA *c);
+double gdk_surface_get_scale(GdkSurface *s);
+void gdk_display_flush(GdkDisplay *d);
+GdkClipboard *gdk_display_get_clipboard(GdkDisplay *d);
+GdkClipboard *gdk_display_get_primary_clipboard(GdkDisplay *d);
+GdkMonitor *gdk_display_get_monitor_at_surface(GdkDisplay *d, GdkSurface *s);
+int gdk_monitor_get_width_mm(GdkMonitor *m);
+char *gtk_css_section_to_string(const GtkCssSection *s);
+void gtk_file_dialog_set_initial_file(GtkFileDialog *d, GFile *f);
+void gtk_file_filter_add_mime_type(GtkFileFilter *f, const char *type);
+
+GtkBitset *gtk_bitset_new_empty(void);
+gboolean gtk_bitset_add(GtkBitset *b, guint v);
+gboolean gtk_bitset_remove(GtkBitset *b, guint v);
+void gtk_bitset_remove_all(GtkBitset *b);
+gboolean gtk_bitset_is_empty(const GtkBitset *b);
+guint gtk_bitset_get_minimum(const GtkBitset *b);
+void gtk_list_item_set_activatable(GtkListItem *i, gboolean on);
+void gtk_list_item_set_focusable(GtkListItem *i, gboolean on);
+void gtk_list_item_set_selectable(GtkListItem *i, gboolean on);
+GtkSelectionModel *gtk_list_view_get_model(GtkListView *w);
+void gtk_list_view_set_model(GtkListView *w, GtkSelectionModel *m);
+void gtk_list_view_set_factory(GtkListView *w, GtkListItemFactory *f);
+GListModel *gtk_single_selection_get_model(GtkSingleSelection *s);
+GtkSliceListModel *gtk_slice_list_model_new(GListModel *m, guint offset,
+                                            guint size);
+guint gtk_slice_list_model_get_offset(GtkSliceListModel *m);
+void gtk_slice_list_model_set_offset(GtkSliceListModel *m, guint offset);
+void gtk_slice_list_model_set_size(GtkSliceListModel *m, guint size);
+GtkTreeListModel *gtk_tree_list_model_new(GListModel *root,
+                                          gboolean passthrough,
+                                          gboolean autoexpand,
+                                          GtkTreeListModelCreateModelFunc f,
+                                          gpointer data, GDestroyNotify d);
+GListModel *gtk_tree_list_model_get_model(GtkTreeListModel *m);
+guint gtk_tree_list_row_get_depth(GtkTreeListRow *r);
+guint gtk_tree_list_row_get_position(GtkTreeListRow *r);
+gpointer gtk_tree_list_row_get_item(GtkTreeListRow *r);
+GtkTreeListRow *gtk_tree_list_row_get_parent(GtkTreeListRow *r);
+gboolean gtk_tree_list_row_is_expandable(GtkTreeListRow *r);
+gboolean gtk_tree_list_row_get_expanded(GtkTreeListRow *r);
+void gtk_tree_list_row_set_expanded(GtkTreeListRow *r, gboolean on);
+GtkWidget *gtk_tree_expander_new(void);
+GtkWidget *gtk_tree_expander_get_child(GtkTreeExpander *w);
+void gtk_tree_expander_set_child(GtkTreeExpander *w, GtkWidget *c);
+void gtk_tree_expander_set_list_row(GtkTreeExpander *w, GtkTreeListRow *r);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkWidget, g_object_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkBox, g_object_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkApplication, g_object_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkTreeListRow, g_object_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkFileFilter, g_object_unref)
 
 G_END_DECLS

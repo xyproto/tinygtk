@@ -41,7 +41,17 @@ const char *gtk_string_object_get_string(GtkStringObject *o) {
   return o ? o->s : NULL;
 }
 
-enum { M_STRINGS, M_FILTER, M_SORT, M_DIR, M_SINGLE, M_MULTI, M_NONE };
+enum {
+  M_STRINGS,
+  M_FILTER,
+  M_SORT,
+  M_DIR,
+  M_SLICE,
+  M_TREE,
+  M_SINGLE,
+  M_MULTI,
+  M_NONE
+};
 typedef struct {
   GObject base;
   int kind;
@@ -59,8 +69,13 @@ typedef struct {
   GCancellable *cancel;
   GError *err;
   GFileMonitor *mon;
-  gboolean loading;
+  gboolean loading, autoexp;
+  guint off, size;
+  GtkTreeListModelCreateModelFunc create;
+  gpointer cdata;
+  GDestroyNotify cfree;
 } Model;
+static void tree_forget(Model *m);
 
 static void model_iface(gpointer i, gpointer d);
 enum { MP_0, MP_SELECTED, MP_ITEM, MP_ERROR, MP_LOADING, MP_LAST };
@@ -91,6 +106,8 @@ static void model_set(GObject *o, guint id, const GValue *v, GParamSpec *p) {
 }
 static void model_fin(GObject *o) {
   Model *m = (Model *)o;
+  if (m->kind == M_TREE)
+    tree_forget(m);
   g_clear_handle_id(&m->idle, g_source_remove);
   if (m->src && m->hsrc)
     g_signal_handler_disconnect(m->src, m->hsrc);
@@ -256,6 +273,11 @@ void gtk_file_filter_set_name(GtkFileFilter *f, const char *n) {
 void gtk_file_filter_add_pattern(GtkFileFilter *f, const char *p) {
   g_ptr_array_add(f->globs, g_strdup(p));
 }
+void gtk_file_filter_add_mime_type(GtkFileFilter *f, const char *type) {
+  const char *s = strchr(type, '/');
+  if (s && s[1] != '*')
+    gtk_file_filter_add_suffix(f, s + 1);
+}
 void gtk_file_filter_add_suffix(GtkFileFilter *f, const char *s) {
   g_ptr_array_add(f->globs, g_strdup_printf("*.%s", s));
 }
@@ -332,7 +354,12 @@ static int sort_ptr(gconstpointer a, gconstpointer b, gpointer s) {
 static void model_rebuild(Model *m) {
   guint old = m->a->len, n = m->src ? g_list_model_get_n_items(m->src) : 0;
   GPtrArray *a = g_ptr_array_new_full(n, g_object_unref);
-  for (guint i = 0; i < n; i++) {
+  guint from = 0;
+  if (m->kind == M_SLICE) {
+    from = MIN(m->off, n);
+    n = from + MIN(m->size, n - from);
+  }
+  for (guint i = from; i < n; i++) {
     gpointer x = g_list_model_get_item(m->src, i);
     const GtkFilter *f = (GtkFilter *)m->rule;
     if (m->kind == M_FILTER && f && f->f && !f->f(x, f->data))
@@ -390,6 +417,126 @@ void gtk_filter_list_model_set_model(GtkFilterListModel *l, GListModel *s) {
 }
 GtkSortListModel *gtk_sort_list_model_new(GListModel *s, GtkSorter *r) {
   return (GtkSortListModel *)derived(M_SORT, s, (GObject *)r);
+}
+
+GtkSliceListModel *gtk_slice_list_model_new(GListModel *s, guint offset,
+                                            guint size) {
+  Model *m = model(M_SLICE);
+  m->off = offset;
+  m->size = size;
+  set_src(m, s);
+  return (GtkSliceListModel *)m;
+}
+guint gtk_slice_list_model_get_offset(GtkSliceListModel *m) {
+  return M(m)->off;
+}
+void gtk_slice_list_model_set_offset(GtkSliceListModel *m, guint offset) {
+  M(m)->off = offset;
+  model_rebuild(M(m));
+}
+void gtk_slice_list_model_set_size(GtkSliceListModel *m, guint size) {
+  M(m)->size = size;
+  model_rebuild(M(m));
+}
+
+struct _GtkTreeListRow {
+  GObject base;
+  Model *tree;
+  GtkTreeListRow *parent;
+  gpointer item;
+  GListModel *kids;
+  guint depth;
+  gboolean asked, open;
+};
+static void row_fin(GObject *o) {
+  GtkTreeListRow *r = (GtkTreeListRow *)o;
+  g_clear_object(&r->parent);
+  g_clear_object(&r->item);
+  g_clear_object(&r->kids);
+  PARENT_FIN(o);
+}
+static void tree_fill(Model *m, guint at, GListModel *l, GtkTreeListRow *up) {
+  static GType t;
+  if (!t)
+    t = rule_type("GtkTreeListRow", sizeof(GtkTreeListRow), row_fin);
+  guint n = g_list_model_get_n_items(l);
+  for (guint i = 0; i < n; i++) {
+    GtkTreeListRow *r = g_object_new(t, NULL);
+    r->tree = m;
+    r->parent = up ? g_object_ref(up) : NULL;
+    r->depth = up ? up->depth + 1 : 0;
+    r->item = g_list_model_get_item(l, i);
+    g_ptr_array_insert(m->a, (int)(at + i), r);
+  }
+  if (n)
+    g_list_model_items_changed(G_LIST_MODEL(m), at, 0, n);
+  for (guint i = n; i-- > 0 && m->autoexp;)
+    gtk_tree_list_row_set_expanded(m->a->pdata[at + i], TRUE);
+}
+static void tree_forget(Model *m) {
+  for (guint i = 0; i < m->a->len; i++)
+    ((GtkTreeListRow *)m->a->pdata[i])->tree = NULL;
+  if (m->cfree)
+    m->cfree(m->cdata);
+}
+GtkTreeListModel *gtk_tree_list_model_new(GListModel *root, gboolean pass,
+                                          gboolean autoexpand,
+                                          GtkTreeListModelCreateModelFunc f,
+                                          gpointer data, GDestroyNotify d) {
+  Model *m = model(M_TREE);
+  (void)pass;
+  m->src = root;
+  m->autoexp = autoexpand;
+  m->create = f, m->cdata = data, m->cfree = d;
+  tree_fill(m, 0, root, NULL);
+  return (GtkTreeListModel *)m;
+}
+GListModel *gtk_tree_list_model_get_model(GtkTreeListModel *m) {
+  return M(m)->src;
+}
+guint gtk_tree_list_row_get_depth(GtkTreeListRow *r) { return r->depth; }
+guint gtk_tree_list_row_get_position(GtkTreeListRow *r) {
+  guint at;
+  return r->tree && g_ptr_array_find(r->tree->a, r, &at)
+             ? at
+             : GTK_INVALID_LIST_POSITION;
+}
+gpointer gtk_tree_list_row_get_item(GtkTreeListRow *r) {
+  return r->item ? g_object_ref(r->item) : NULL;
+}
+GtkTreeListRow *gtk_tree_list_row_get_parent(GtkTreeListRow *r) {
+  return r->parent ? g_object_ref(r->parent) : NULL;
+}
+gboolean gtk_tree_list_row_is_expandable(GtkTreeListRow *r) {
+  if (!r->asked && r->tree) {
+    r->asked = TRUE;
+    r->kids = r->tree->create(r->item, r->tree->cdata);
+  }
+  return r->kids != NULL;
+}
+gboolean gtk_tree_list_row_get_expanded(GtkTreeListRow *r) { return r->open; }
+void gtk_tree_list_row_set_expanded(GtkTreeListRow *r, gboolean on) {
+  Model *m = r->tree;
+  guint at = gtk_tree_list_row_get_position(r), n = 0;
+  if (at == GTK_INVALID_LIST_POSITION || r->open == (on != 0) ||
+      !gtk_tree_list_row_is_expandable(r))
+    return;
+  r->open = on != 0;
+  if (on)
+    tree_fill(m, at + 1, r->kids, r);
+  else {
+    for (; at + 1 + n < m->a->len; n++) {
+      GtkTreeListRow *c = m->a->pdata[at + 1 + n];
+      if (c->depth <= r->depth)
+        break;
+      c->tree = NULL;
+    }
+    if (n) {
+      g_ptr_array_remove_range(m->a, at + 1, n);
+      g_list_model_items_changed(G_LIST_MODEL(m), at + 1, n, 0);
+    }
+  }
+  g_signal_emit_by_name(r, "changed");
 }
 
 static int dir_find(Model *m, GFile *f) {
@@ -543,12 +690,43 @@ void gtk_directory_list_set_file(GtkDirectoryList *l, GFile *f) {
 
 struct _GtkBitset {
   guint n;
-  guint8 b[];
+  guint8 *b;
 };
 static GtkBitset *bits_new(guint n) {
-  GtkBitset *b = g_malloc0(sizeof *b + n);
+  GtkBitset *b = g_new(GtkBitset, 1);
   b->n = n;
+  b->b = g_malloc0(n);
   return b;
+}
+GtkBitset *gtk_bitset_new_empty(void) { return bits_new(0); }
+gboolean gtk_bitset_add(GtkBitset *b, guint v) {
+  if (v >= b->n) {
+    b->b = g_realloc(b->b, v + 1);
+    memset(b->b + b->n, 0, v + 1 - b->n);
+    b->n = v + 1;
+  }
+  gboolean was = b->b[v];
+  b->b[v] = 1;
+  return !was;
+}
+gboolean gtk_bitset_remove(GtkBitset *b, guint v) {
+  gboolean was = v < b->n && b->b[v];
+  if (was)
+    b->b[v] = 0;
+  return was;
+}
+void gtk_bitset_remove_all(GtkBitset *b) {
+  if (b->n)
+    memset(b->b, 0, b->n);
+}
+guint gtk_bitset_get_minimum(const GtkBitset *b) {
+  for (guint i = 0; i < b->n; i++)
+    if (b->b[i])
+      return i;
+  return G_MAXUINT;
+}
+gboolean gtk_bitset_is_empty(const GtkBitset *b) {
+  return gtk_bitset_get_minimum(b) == G_MAXUINT;
 }
 GtkBitset *gtk_bitset_new_range(guint s, guint n) {
   GtkBitset *b = bits_new(s + n);
@@ -566,7 +744,10 @@ void gtk_bitset_subtract(GtkBitset *b, const GtkBitset *o) {
     if (o->b[i])
       b->b[i] = 0;
 }
-void gtk_bitset_unref(GtkBitset *b) { g_free(b); }
+void gtk_bitset_unref(GtkBitset *b) {
+  g_free(b->b);
+  g_free(b);
+}
 static gboolean bits_from(GtkBitsetIter *i, guint at, guint *v) {
   for (; at < i->set->n; at++)
     if (i->set->b[at]) {
@@ -663,6 +844,9 @@ GtkSingleSelection *gtk_single_selection_new(GListModel *s) {
 }
 GtkMultiSelection *gtk_multi_selection_new(GListModel *s) {
   return (GtkMultiSelection *)selection(M_MULTI, s);
+}
+GListModel *gtk_single_selection_get_model(GtkSingleSelection *s) {
+  return M(s)->src;
 }
 guint gtk_single_selection_get_selected(GtkSingleSelection *s) {
   return M(s)->sel;
@@ -830,6 +1014,15 @@ typedef struct {
   guint pos;
 } RowV;
 
+void gtk_list_item_set_activatable(GtkListItem *i, gboolean on) {
+  (void)i, (void)on;
+}
+void gtk_list_item_set_focusable(GtkListItem *i, gboolean on) {
+  (void)i, (void)on;
+}
+void gtk_list_item_set_selectable(GtkListItem *i, gboolean on) {
+  i->nosel = !on;
+}
 void gtk_list_item_set_child(GtkListItem *i, GtkWidget *c) {
   GtkWidget *host = g_object_get_data(G_OBJECT(i), "tg-host");
   if (i->child)
@@ -1138,6 +1331,19 @@ static GtkWidget *view(int kind, GtkSelectionModel *m, GtkListItemFactory *f) {
 GtkWidget *gtk_list_view_new(GtkSelectionModel *m, GtkListItemFactory *f) {
   return view(K_LISTVIEW, m, f);
 }
+GtkSelectionModel *gtk_list_view_get_model(GtkListView *w) {
+  return ((View *)w->p)->sel;
+}
+void gtk_list_view_set_model(GtkListView *w, GtkSelectionModel *m) {
+  if (((View *)w->p)->sel != m)
+    view_model(w, m ? g_object_ref(m) : NULL);
+}
+void gtk_list_view_set_factory(GtkListView *w, GtkListItemFactory *f) {
+  while (w->first)
+    tg_detach(w->first);
+  g_set_object(&((View *)w->p)->f, f);
+  tg_layout(w);
+}
 GtkWidget *gtk_grid_view_new(GtkSelectionModel *m, GtkListItemFactory *f) {
   return view(K_GRIDVIEW, m, f);
 }
@@ -1422,6 +1628,8 @@ gboolean ls_press(GtkWidget *w, double x, double y, int button, int n,
     }
     if (button != 1)
       return FALSE;
+    if (((RowV *)w->p)->it[0]->nosel)
+      return TRUE;
     l->late = FALSE;
     if (n == 2) {
       activate(vw, pos);

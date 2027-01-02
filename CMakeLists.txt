@@ -13,7 +13,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(tinygtk SHARED dialog.c edit.c kinds.c list.c style.c wayland.c widget.c)
+add_library(tinygtk SHARED custom.c dialog.c edit.c kinds.c list.c style.c wayland.c widget.c)
 
 foreach(protocol stable/xdg-shell/xdg-shell stable/tablet/tablet-v2
                  staging/cursor-shape/cursor-shape-v1

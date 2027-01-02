@@ -5,7 +5,7 @@
 GType tg_types[K_LAST];
 PangoContext *tg_pango;
 
-static GType app_type, ctl_types[C_DRAG + 1];
+static GType app_type, ctl_types[C_LAST];
 static GObjectClass *obj_class;
 static GSList *actioned;
 static guint action_idle;
@@ -18,6 +18,9 @@ enum {
   P_SELECTED,
   P_CHILD_NAME,
   P_LABEL,
+  P_HALIGN,
+  P_VALIGN,
+  P_SCALE,
   P_LAST
 };
 static GParamSpec *props[P_LAST];
@@ -40,6 +43,10 @@ static void set_prop(GObject *o, guint id, const GValue *v, GParamSpec *p) {
   else if (id == P_LABEL)
     w->kind == K_LABEL ? gtk_label_set_text(w, g_value_get_string(v))
                        : gtk_button_set_label(w, g_value_get_string(v));
+  else if (id == P_HALIGN)
+    gtk_widget_set_halign(w, (GtkAlign)g_value_get_int(v));
+  else if (id == P_VALIGN)
+    gtk_widget_set_valign(w, (GtkAlign)g_value_get_int(v));
 }
 
 static void get_prop(GObject *o, guint id, GValue *v, GParamSpec *p) {
@@ -57,6 +64,12 @@ static void get_prop(GObject *o, guint id, GValue *v, GParamSpec *p) {
     g_value_set_string(v, gtk_stack_get_visible_child_name(w));
   else if (id == P_LABEL)
     g_value_set_string(v, w->kind == K_LABEL ? gtk_label_get_text(w) : NULL);
+  else if (id == P_HALIGN)
+    g_value_set_int(v, w->halign);
+  else if (id == P_VALIGN)
+    g_value_set_int(v, w->valign);
+  else if (id == P_SCALE)
+    g_value_set_int(v, gtk_widget_get_scale_factor(w));
 }
 
 static void dispose(GObject *o) {
@@ -84,10 +97,29 @@ static void finalize(GObject *o) {
   g_free(w->style);
   if (w->win) {
     g_clear_object(&w->win->actions);
+    if (w->win->surface)
+      w->win->surface->win = NULL;
+    g_clear_object(&w->win->surface);
     g_free(w->win->title);
     g_free(w->win);
   }
   obj_class->finalize(o);
+}
+
+static gboolean real_grab(GtkWidget *w);
+static void widget_init(GTypeInstance *i, gpointer c) {
+  GtkWidget *w = (GtkWidget *)i;
+  (void)c;
+  w->visible = w->sensitive = w->shown = 1;
+  w->hexpand = w->vexpand = -1;
+  w->reqw = w->reqh = -1;
+  w->opacity = 1;
+}
+static void box_init(GTypeInstance *i, gpointer c) {
+  GtkWidget *w = (GtkWidget *)i;
+  (void)c;
+  w->kind = K_BOX;
+  ((Box *)(w->p = g_new0(Box, 1)))->horiz = 1;
 }
 
 static void class_init(gpointer c, gpointer d) {
@@ -99,6 +131,7 @@ static void class_init(gpointer c, gpointer d) {
   k->get_property = get_prop;
   k->dispose = dispose;
   k->finalize = finalize;
+  GTK_WIDGET_CLASS(c)->grab_focus = real_grab;
   GParamFlags rw =
       G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS;
   props[P_VISIBLE] = g_param_spec_boolean("visible", NULL, NULL, TRUE, rw);
@@ -109,10 +142,15 @@ static void class_init(gpointer c, gpointer d) {
   props[P_CHILD_NAME] =
       g_param_spec_string("visible-child-name", NULL, NULL, NULL, rw);
   props[P_LABEL] = g_param_spec_string("label", NULL, NULL, NULL, rw);
+  props[P_HALIGN] = g_param_spec_int("halign", NULL, NULL, 0, 4, 0, rw);
+  props[P_VALIGN] = g_param_spec_int("valign", NULL, NULL, 0, 4, 0, rw);
+  props[P_SCALE] = g_param_spec_int("scale-factor", NULL, NULL, 1, G_MAXINT, 1,
+                                    G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
   g_object_class_install_properties(k, P_LAST, props);
   static const char *const plain[] = {
       "destroy",     "clicked",       "toggled", "changed", "search-changed",
-      "stop-search", "value-changed", "closed",  "map",     "unmap"};
+      "stop-search", "value-changed", "closed",  "map",     "unmap",
+      "hide",        "realize"};
   for (size_t i = 0; i < G_N_ELEMENTS(plain); i++)
     g_signal_new(plain[i], t, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
                  G_TYPE_NONE, 0);
@@ -125,6 +163,9 @@ static void class_init(gpointer c, gpointer d) {
   g_signal_new("state-set", t, G_SIGNAL_RUN_LAST, 0,
                g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
                G_TYPE_BOOLEAN);
+  g_signal_new("query-tooltip", t, G_SIGNAL_RUN_LAST, 0,
+               g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 4,
+               G_TYPE_INT, G_TYPE_INT, G_TYPE_BOOLEAN, G_TYPE_OBJECT);
   g_signal_new("close-request", t, G_SIGNAL_RUN_LAST, 0,
                g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN,
                0);
@@ -212,11 +253,14 @@ static void types(void) {
       "GtkScale",        "GtkPaned",         "GtkNotebook",
       "GtkPopover",      "GtkDropDown",      "GtkListBox",
       "GtkListBoxRow",   "GtkFlowBox",       "GtkFlowBoxChild",
-      "GtkListView",     "GtkGridView",      "GtkColumnView",
+      "GtkOverlay",      "GtkListView",     "GtkGridView",      "GtkColumnView",
       "GtkListRow",      "GtkListCell"};
   for (int i = 0; i < K_LAST; i++) {
-    GTypeInfo ti = {.class_size = sizeof(GInitiallyUnownedClass),
-                    .instance_size = sizeof(GtkWidget),
+    GTypeInfo ti = {.class_size = sizeof(GtkWidgetClass),
+                    .instance_size = sizeof(struct public_widget),
+                    .instance_init = !i           ? widget_init
+                                     : i == K_BOX ? box_init
+                                                  : NULL,
                     .class_init = i ? NULL : class_init};
     tg_types[i] = g_type_register_static(
         i ? tg_types[0] : G_TYPE_INITIALLY_UNOWNED, names[i], &ti, 0);
@@ -238,8 +282,10 @@ static void types(void) {
                                    "GtkGestureClick",
                                    "GtkShortcutController",
                                    "GtkDropTarget",
-                                   "GtkDragSource"};
-  for (int i = 0; i <= C_DRAG; i++) {
+                                   "GtkDragSource",
+                                   "GtkEventControllerScroll",
+                                   "GtkGestureZoom"};
+  for (int i = 0; i < C_LAST; i++) {
     GTypeInfo ti = {.class_size = sizeof(GObjectClass),
                     .instance_size = sizeof(GtkEventController)};
     ctl_types[i] = g_type_register_static(G_TYPE_OBJECT, cn[i], &ti, 0);
@@ -266,6 +312,13 @@ static void types(void) {
                G_TYPE_VALUE, G_TYPE_DOUBLE, G_TYPE_DOUBLE);
   g_signal_new("prepare", ctl_types[C_DRAG], G_SIGNAL_RUN_LAST, 0, NULL, NULL,
                NULL, G_TYPE_POINTER, 2, G_TYPE_DOUBLE, G_TYPE_DOUBLE);
+  g_signal_new("scroll", ctl_types[C_SCROLL], G_SIGNAL_RUN_LAST, 0,
+               g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 2,
+               G_TYPE_DOUBLE, G_TYPE_DOUBLE);
+  g_signal_new("begin", ctl_types[C_ZOOM], G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+               NULL, G_TYPE_NONE, 1, G_TYPE_POINTER);
+  g_signal_new("scale-changed", ctl_types[C_ZOOM], G_SIGNAL_RUN_LAST, 0, NULL,
+               NULL, NULL, G_TYPE_NONE, 1, G_TYPE_DOUBLE);
   GTypeInfo ai = {.class_size = sizeof(GApplicationClass),
                   .instance_size = sizeof(GtkApplication),
                   .class_init = app_class};
@@ -324,10 +377,6 @@ GtkWidget *tg_new(int kind, const char *css) {
   types();
   GtkWidget *w = g_object_new(tg_types[kind], NULL);
   w->kind = (short)kind;
-  w->visible = w->sensitive = w->shown = 1;
-  w->hexpand = w->vexpand = -1;
-  w->reqw = w->reqh = -1;
-  w->opacity = 1;
   if (css)
     gtk_widget_add_css_class(w, css);
   return w;
@@ -568,6 +617,10 @@ void tg_paint(GtkWidget *w, cairo_t *cr) {
   tg_alpha *= s->opacity * w->opacity;
   if (tg_alpha > 0) {
     tg_box(cr, s, 0, 0, w->w, w->h);
+    if (w->clip) {
+      cairo_rectangle(cr, 0, 0, w->w, w->h);
+      cairo_clip(cr);
+    }
     tg_paint_kind(w, cr);
     Win *win = tg_win(w);
     if (win && win->focus == w && win->focus_visible && w->kind != K_ENTRY &&
@@ -623,8 +676,10 @@ void gtk_widget_set_visible(GtkWidget *w, gboolean on) {
   if (w->kind == K_WINDOW) {
     if (on)
       gtk_window_present(w);
-    else if (w->win->surf)
+    else if (w->win->surf) {
       wl_hide(w->win);
+      g_signal_emit_by_name(w, "hide");
+    }
     return;
   }
   if (w->visible == on)
@@ -638,6 +693,8 @@ void gtk_widget_set_visible(GtkWidget *w, gboolean on) {
   invalidate(w);
   tg_layout(w);
   g_object_notify_by_pspec(G_OBJECT(w), props[P_VISIBLE]);
+  if (!on)
+    g_signal_emit_by_name(w, "hide");
 }
 
 void gtk_widget_set_sensitive(GtkWidget *w, gboolean on) {
@@ -886,7 +943,24 @@ void tg_action_changed(void) {
         g_idle_add_full(G_PRIORITY_HIGH_IDLE, refresh_actions, NULL, NULL);
 }
 
+static GActionGroup *own_group(GtkWidget *w, const char **name) {
+  const char *dot = strchr(*name, '.');
+  GActionGroup *g = NULL;
+  if (!dot)
+    return NULL;
+  char *key = g_strdup_printf("tg-group-%.*s", (int)(dot - *name), *name);
+  while (w && !(g = g_object_get_data(G_OBJECT(w), key)))
+    w = w->parent ? w->parent : w->win ? w->win->transient : NULL;
+  g_free(key);
+  if (g)
+    *name = dot + 1;
+  return g;
+}
+
 static GActionGroup *group_for(GtkWidget *w, const char **name) {
+  GActionGroup *own = own_group(w, name);
+  if (own)
+    return own;
   Win *win = tg_win(w);
   while (win && win->w->kind == K_POPOVER)
     win = win->transient ? tg_win(win->transient) : NULL;
@@ -948,6 +1022,13 @@ GtkEventController *gtk_shortcut_controller_new(void) {
   return ctl(C_SHORTCUT);
 }
 GtkGesture *gtk_gesture_click_new(void) { return ctl(C_CLICK); }
+GtkGesture *gtk_gesture_zoom_new(void) { return ctl(C_ZOOM); }
+GtkEventController *
+gtk_event_controller_scroll_new(GtkEventControllerScrollFlags f) {
+  GtkEventController *c = ctl(C_SCROLL);
+  c->actions = (int)f;
+  return c;
+}
 GtkDragSource *gtk_drag_source_new(void) { return ctl(C_DRAG); }
 GtkDropTarget *gtk_drop_target_new(GType t, GdkDragAction a) {
   GtkEventController *c = ctl(C_DROP);
@@ -979,6 +1060,13 @@ gboolean gtk_gesture_set_state(GtkGesture *g, GtkEventSequenceState s) {
 void gtk_widget_add_controller(GtkWidget *w, GtkEventController *c) {
   c->w = w;
   w->controllers = g_slist_append(w->controllers, c);
+}
+void gtk_widget_remove_controller(GtkWidget *w, GtkEventController *c) {
+  if (c->w != w)
+    return;
+  c->w = NULL;
+  w->controllers = g_slist_remove(w->controllers, c);
+  g_object_unref(c);
 }
 
 GtkShortcutTrigger *gtk_shortcut_trigger_parse_string(const char *s) {
@@ -1096,10 +1184,16 @@ GtkWidget *gtk_window_new(void) {
 
 GtkWidget *gtk_application_window_new(GtkApplication *a) {
   GtkWidget *w = gtk_window_new();
+  gtk_application_add_window(a, w);
+  return w;
+}
+
+void gtk_application_add_window(GtkApplication *a, GtkWindow *w) {
+  if (w->win->app)
+    return;
   w->win->app = a;
   a->windows = g_slist_prepend(a->windows, w);
   g_application_hold(G_APPLICATION(a));
-  return w;
 }
 
 void gtk_window_destroy(GtkWindow *w) {
@@ -1141,6 +1235,21 @@ static GtkWidget *first_focus(GtkWidget *w) {
   return NULL;
 }
 
+static void waiting(GtkWidget *w, guint id, GPtrArray *a) {
+  if (g_signal_has_handler_pending(w, id, 0, TRUE))
+    g_ptr_array_add(a, g_object_ref(w));
+  for (GtkWidget *c = w->first; c; c = c->next)
+    waiting(c, id, a);
+}
+static void tell(GtkWidget *w, const char *name) {
+  GPtrArray *a = g_ptr_array_new_with_free_func(g_object_unref);
+  guint id = g_signal_lookup(name, tg_types[0]);
+  waiting(w, id, a);
+  for (guint i = 0; i < a->len; i++)
+    g_signal_emit(a->pdata[i], id, 0);
+  g_ptr_array_unref(a);
+}
+
 void gtk_window_present(GtkWindow *w) {
   Win *n = w->win;
   if (n->surf)
@@ -1148,10 +1257,11 @@ void gtk_window_present(GtkWindow *w) {
   w->visible = 1;
   invalidate(w);
   wl_show(n);
+  tell(w, "realize");
   if (!n->focus && n->child)
     tg_focus(n, first_focus(n->child), FALSE);
   tg_action_changed();
-  g_signal_emit_by_name(w, "map");
+  tell(w, "map");
 }
 
 void gtk_window_set_child(GtkWindow *w, GtkWidget *c) {
@@ -1206,9 +1316,18 @@ void gtk_window_fullscreen(GtkWindow *w) {
   w->win->maximized = 2;
   wl_max(w->win, 2);
 }
+void gtk_window_unfullscreen(GtkWindow *w) {
+  w->win->maximized = 0;
+  wl_max(w->win, -1);
+}
+void gtk_window_set_decorated(GtkWindow *w, gboolean on) { (void)w, (void)on; }
+GtkWidget *gtk_root_get_focus(GtkRoot *w) { return w->win->focus; }
 void gtk_window_maximize(GtkWindow *w) {
   w->win->maximized = 1;
   wl_max(w->win, 1);
+}
+void gtk_window_minimize(GtkWindow *w) {
+  wl_min(w->win);
 }
 
 static gboolean inside(GtkWidget *w, GtkWidget *in) {
@@ -1253,6 +1372,10 @@ void tg_focus(Win *win, GtkWidget *w, gboolean visible) {
 }
 
 gboolean gtk_widget_grab_focus(GtkWidget *w) {
+  return GTK_WIDGET_GET_CLASS(w)->grab_focus(w);
+}
+
+static gboolean real_grab(GtkWidget *w) {
   Win *win = tg_win(w);
   GtkWidget *t = w->focusable ? w : first_focus(w);
   if (!win || !t)
@@ -1387,40 +1510,91 @@ static void tip_hide(void) {
 static gboolean tip_show(gpointer d) {
   (void)d;
   tip.timer = 0;
-  if (!tip.w || !tip.w->tooltip || !tg_mapped(tip.w))
+  if (!tip.w || tip.pop || !tg_mapped(tip.w))
     return G_SOURCE_REMOVE;
   int x, y;
   tg_abs(tip.w, &x, &y);
-  GtkWidget *p = tip.pop = gtk_popover_menu_new_from_model(NULL),
-            *l = gtk_label_new(tip.w->tooltip);
-  gtk_label_set_wrap(l, TRUE);
-  gtk_label_set_max_width_chars(l, 50);
+  GdkRectangle area = {0, 0, tip.w->w, tip.w->h};
+  GtkWidget *l = NULL;
+  if (tip.w->hastip) {
+    GtkTooltip *t = tg_tooltip();
+    gboolean ok = FALSE;
+    g_signal_emit_by_name(tip.w, "query-tooltip", (int)(tip.x - x),
+                          (int)(tip.y - y), FALSE, t, &ok);
+    if (ok)
+      l = t->child ? t->child : gtk_label_new(t->text);
+    if (l)
+      g_object_ref_sink(l);
+    if (t->has)
+      area = t->area;
+    g_object_unref(t);
+  } else if (tip.w->tooltip)
+    l = g_object_ref_sink(gtk_label_new(tip.w->tooltip));
+  if (!l || !tip.w || l->parent)
+    return G_SOURCE_REMOVE;
+  GtkWidget *p = tip.pop = gtk_popover_menu_new_from_model(NULL);
+  if (l->kind == K_LABEL) {
+    gtk_label_set_wrap(l, TRUE);
+    gtk_label_set_max_width_chars(l, 50);
+  }
   g_object_ref_sink(p);
   gtk_widget_add_css_class(p, "tooltip");
   tg_attach(p, l, NULL);
+  g_object_unref(l);
   p->win->auto_hide = FALSE;
   GtkWidget *top = tip.w;
   while (top->parent)
     top = top->parent;
   p->win->transient = top;
   g_object_add_weak_pointer(G_OBJECT(top), (gpointer *)&p->win->transient);
-  p->win->px = x, p->win->py = y, p->win->pw = tip.w->w,
-  p->win->ph = tip.w->h + 2;
+  p->win->px = x + area.x, p->win->py = y + area.y, p->win->pw = area.width,
+  p->win->ph = area.height + 2;
   wl_show(p->win);
   return G_SOURCE_REMOVE;
 }
 
-static void tip_arm(GtkWidget *w) {
-  while (w && !w->tooltip)
+static void tip_arm(GtkWidget *w, double x, double y) {
+  while (w && !w->tooltip && !w->hastip)
     w = w->parent;
-  if (w == tip.w)
+  if (w == tip.w && (!w || !w->hastip || (x == tip.x && y == tip.y)))
     return;
   tip_hide();
   if (!w)
     return;
   tip.w = w;
+  tip.x = x, tip.y = y;
   g_object_add_weak_pointer(G_OBJECT(w), (gpointer *)&tip.w);
   tip.timer = g_timeout_add(600, tip_show, NULL);
+}
+
+void gtk_widget_set_has_tooltip(GtkWidget *w, gboolean on) {
+  w->hastip = on != 0;
+}
+void gtk_widget_trigger_tooltip_query(GtkWidget *w) {
+  if (tip.w != w || tip.pop)
+    return;
+  g_clear_handle_id(&tip.timer, g_source_remove);
+  tip_show(NULL);
+}
+
+static const char *cursor_of(GtkWidget *w) {
+  if (w && tg_usable(w) &&
+      (w->kind == K_ENTRY || w->kind == K_TEXTVIEW ||
+       (w->kind == K_LABEL && ((Label *)w->p)->selectable)))
+    return "text";
+  for (; w; w = w->parent) {
+    const char *s = g_object_get_data(G_OBJECT(w), "tg-cursor");
+    if (s)
+      return s;
+  }
+  return "default";
+}
+void gtk_widget_set_cursor_from_name(GtkWidget *w, const char *name) {
+  Win *n = tg_win(w);
+  g_object_set_data(G_OBJECT(w), "tg-cursor",
+                    (gpointer)g_intern_string(name));
+  if (n && n->hover && inside(n->hover, w))
+    wl_cursor(cursor_of(n->hover));
 }
 
 static gboolean hovers(GtkWidget *w) {
@@ -1455,12 +1629,7 @@ static void hover(Win *n, GtkWidget *t) {
   for (GtkWidget *i = t; i; i = i->parent)
     if (!inside(old, i) && hovers(i))
       tg_state(i, S_HOVER, TRUE);
-  wl_cursor(t && tg_usable(t) &&
-                    (t->kind == K_ENTRY || t->kind == K_TEXTVIEW ||
-                     (t->kind == K_LABEL && ((Label *)t->p)->selectable))
-                ? "text"
-                : "default");
-  tip_arm(t);
+  wl_cursor(cursor_of(t));
 }
 
 static gboolean blocked(Win *n) {
@@ -1485,13 +1654,34 @@ static struct {
   guint32 t;
   int n, b;
   double cx, cy;
-  GtkWidget *cw;
+  GtkWidget *cw, *hold;
+  GSList *held;
 } drag;
+
+static void let_go(void) {
+  g_slist_free_full(g_steal_pointer(&drag.held), g_object_unref);
+  g_clear_object(&drag.hold);
+}
+static void released(Win *n, double x, double y, int button, guint mods) {
+  GSList *held = g_steal_pointer(&drag.held);
+  let_go();
+  for (GSList *l = held; l; l = l->next) {
+    GtkEventController *c = l->data;
+    int ax, ay;
+    if (!c->w || tg_win(c->w) != n || c->cur != (guint)button)
+      continue;
+    tg_abs(c->w, &ax, &ay);
+    c->state = mods | tg_event.state;
+    g_signal_emit_by_name(c, "released", drag.n, x - ax, y - ay);
+  }
+  g_slist_free_full(held, g_object_unref);
+}
 
 void in_enter(Win *n, double x, double y) { in_motion(n, x, y); }
 
 void in_leave(Win *n) {
   tip_hide();
+  let_go();
   if (!n->grab)
     hover(n, NULL);
 }
@@ -1516,6 +1706,7 @@ void in_motion(Win *n, double x, double y) {
         if (n->grab)
           tg_release_kind(n->grab, -1, -1, 1, FALSE);
         n->grab = NULL;
+        let_go();
         wl_drag(n,
                 g_slist_copy_deep(fl->l, (GCopyFunc)(void *)g_object_ref, NULL),
                 c->actions);
@@ -1532,14 +1723,19 @@ void in_motion(Win *n, double x, double y) {
     tg_drag_kind(n->grab, x - ax, y - ay);
     return;
   }
-  GtkWidget *t = tg_pick(n->w, x, y);
-  hover(n, t);
+  gboolean hold = drag.hold && tg_win(drag.hold) == n;
+  GtkWidget *t = hold ? drag.hold : tg_pick(n->w, x, y);
+  if (!hold) {
+    hover(n, t);
+    tip_arm(t, x, y);
+  }
   for (GtkWidget *i = t; i; i = i->parent)
     for (GSList *l = i->controllers; l; l = l->next) {
       GtkEventController *c = l->data;
       if (c->type == C_MOTION) {
         int ax, ay;
         tg_abs(i, &ax, &ay);
+        c->state = tg_event.state;
         g_signal_emit_by_name(c, "motion", x - ax, y - ay);
       }
     }
@@ -1564,11 +1760,14 @@ static gboolean clicks(GtkWidget *w, int phase, double x, double y, int button,
       continue;
     int ax, ay;
     tg_abs(w, &ax, &ay);
-    c->state = mods;
+    c->state = mods | tg_event.state;
+    c->cur = (guint)button;
     c->claimed = FALSE;
     g_object_ref(c);
     g_signal_emit_by_name(c, "pressed", n, x - ax, y - ay);
     stop = c->claimed;
+    if (c->w)
+      drag.held = g_slist_append(drag.held, g_object_ref(c));
     g_object_unref(c);
   }
   g_slist_free(copy);
@@ -1582,6 +1781,13 @@ void in_button(Win *n, double x, double y, int button, gboolean down, guint32 t,
     return;
   if (!down) {
     g_clear_object(&drag.c);
+    if (drag.held) {
+      g_object_ref(n->w);
+      released(n, x, y, button, mods);
+      if (n->surf && !n->grab)
+        hover(n, tg_pick(n->w, x, y));
+      g_object_unref(n->w);
+    }
     if (n->grab && button == 1) {
       GtkWidget *g = n->grab, *root = g_object_ref(n->w);
       int ax, ay;
@@ -1611,6 +1817,7 @@ void in_button(Win *n, double x, double y, int button, gboolean down, guint32 t,
     drag.n++;
   else
     drag.n = 1;
+  let_go();
   drag.t = t, drag.b = button, drag.cx = x, drag.cy = y, drag.cw = target;
   int count = drag.n;
   g_object_ref(n->w);
@@ -1651,17 +1858,45 @@ void in_button(Win *n, double x, double y, int button, gboolean down, guint32 t,
       stop = TRUE;
     }
   }
+  if (drag.held)
+    g_set_object(&drag.hold, target);
   g_ptr_array_free(chain, TRUE);
   g_object_unref(n->w);
+}
+
+static gboolean scrolls(GtkWidget *w, int phase, double dx, double dy) {
+  gboolean stop = FALSE;
+  double k = tg_event.disc ? 48 : 1;
+  GSList *copy =
+      g_slist_copy_deep(w->controllers, (GCopyFunc)(void *)g_object_ref, NULL);
+  for (GSList *l = copy; l && !stop; l = l->next) {
+    GtkEventController *c = l->data;
+    double h = c->actions & GTK_EVENT_CONTROLLER_SCROLL_HORIZONTAL ? dx / k : 0,
+           v = c->actions & GTK_EVENT_CONTROLLER_SCROLL_VERTICAL ? dy / k : 0;
+    if (c->type != C_SCROLL || c->phase != phase || !c->w || (!h && !v))
+      continue;
+    c->state = tg_event.state;
+    g_signal_emit_by_name(c, "scroll", h, v, &stop);
+  }
+  g_slist_free_full(copy, g_object_unref);
+  return stop;
 }
 
 void in_scroll(Win *n, double x, double y, double dx, double dy) {
   tip_hide();
   if (blocked(n))
     return;
+  GPtrArray *chain = g_ptr_array_new_with_free_func(g_object_unref);
+  gboolean stop = FALSE;
   for (GtkWidget *i = tg_pick(n->w, x, y); i; i = i->parent)
-    if (tg_scroll_kind(i, dx, dy))
-      break;
+    g_ptr_array_add(chain, g_object_ref(i));
+  for (guint i = chain->len; i-- > 0 && !stop;)
+    stop = scrolls(chain->pdata[i], GTK_PHASE_CAPTURE, dx, dy);
+  for (guint i = 0; i < chain->len && !stop; i++)
+    stop = scrolls(chain->pdata[i], GTK_PHASE_BUBBLE, dx, dy) ||
+           (tg_win(chain->pdata[i]) == n &&
+            tg_scroll_kind(chain->pdata[i], dx, dy));
+  g_ptr_array_free(chain, TRUE);
   if (n->surf && !n->grab)
     hover(n, tg_pick(n->w, x, y));
 }
@@ -1842,12 +2077,16 @@ void in_natural(Win *n, int *width, int *height) {
     aw = aw * 94 / 100;
     ah = ah * 94 / 100;
   }
+  gboolean large = aw > 0 && cw > aw;
   if (aw > 0 && w->kind == K_WINDOW)
     cw = MIN(cw, aw);
   tg_measure(w, 1, cw, &mn, &nt);
   int ch = dh > 0 ? MAX(dh, mn) : nt;
+  large |= ah > 0 && ch > ah;
   if (ah > 0)
     ch = MIN(ch, ah);
+  if (large && n->titlebar)
+    tg_bar_only_close(n->titlebar);
   *width = MAX(1, cw);
   *height = MAX(1, ch);
 }

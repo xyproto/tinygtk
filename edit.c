@@ -212,6 +212,26 @@ void gtk_editable_set_position(GtkEditable *w, int p) {
   gtk_editable_select_region(w, p, p);
 }
 
+void gtk_entry_set_has_frame(GtkEntry *w, gboolean on) {
+  (void)w, (void)on;
+}
+void gtk_entry_set_visibility(GtkEntry *w, gboolean on) {
+  ((Edit *)w->p)->password = !on;
+  tg_draw(w);
+}
+void gtk_editable_set_editable(GtkEditable *w, gboolean on) {
+  ((Edit *)w->p)->editable = on;
+}
+int gtk_editable_get_position(GtkEditable *w) {
+  const GtkTextBuffer *b = ((Edit *)w->p)->buf;
+  return (int)g_utf8_pointer_to_offset(b->s->str, b->s->str + b->cur);
+}
+char *gtk_editable_get_chars(GtkEditable *w, int start, int end) {
+  const char *s = ((Edit *)w->p)->buf->s->str;
+  int a = byte_at(s, start), b = byte_at(s, end);
+  return g_strndup(s + a, (gsize)MAX(0, b - a));
+}
+
 static gboolean search_fire(gpointer d) {
   ((Edit *)((GtkWidget *)d)->p)->timer = 0;
   g_signal_emit_by_name(d, "search-changed");
@@ -236,6 +256,25 @@ void gtk_editable_set_text(GtkEditable *w, const char *t) {
     return;
   gtk_text_buffer_set_text(e->buf, t ? t : "", -1);
   e->scroll = 0;
+  edited(w);
+}
+
+void gtk_editable_delete_text(GtkEditable *w, int start, int end) {
+  GtkTextBuffer *t = ((Edit *)w->p)->buf;
+  int a = byte_at(t->s->str, start), b = byte_at(t->s->str, end);
+  if (b <= a)
+    return;
+  buf_replace(t, a, b - a, "", 0);
+  edited(w);
+}
+void gtk_editable_insert_text(GtkEditable *w, const char *s, int len,
+                              int *pos) {
+  GtkTextBuffer *t = ((Edit *)w->p)->buf;
+  len = len < 0 ? (int)strlen(s) : len;
+  if (!len)
+    return;
+  buf_replace(t, byte_at(t->s->str, *pos), 0, s, len);
+  *pos += (int)g_utf8_strlen(s, len);
   edited(w);
 }
 

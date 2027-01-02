@@ -1,4 +1,5 @@
 #pragma once
+#define TINYGTK_INTERNAL
 #include "gtk/gtk.h"
 #include <stdint.h>
 #include <string.h>
@@ -34,6 +35,7 @@ enum kind {
   K_LISTROW,
   K_FLOWBOX,
   K_FLOWCHILD,
+  K_OVERLAY,
   K_LISTVIEW,
   K_GRIDVIEW,
   K_COLUMNVIEW,
@@ -83,8 +85,33 @@ struct _GtkWidget {
   signed char hexpand, vexpand;
   unsigned char halign, valign;
   unsigned visible : 1, sensitive : 1, focusable : 1, destroyed : 1, shown : 1,
-      cexph : 1, cexpv : 1, expvalid : 1;
+      cexph : 1, cexpv : 1, expvalid : 1, clip : 1, hastip : 1;
 };
+struct public_widget {
+  GInitiallyUnowned base;
+  GTK_WIDGET_ROOM;
+};
+static_assert(sizeof(GtkWidget) <= sizeof(struct public_widget));
+
+struct _GdkSurface {
+  GObject base;
+  Win *win;
+};
+struct _GdkEvent {
+  int type;
+  double x, y, dx, dy;
+  guint key, state, consumed;
+  gboolean disc;
+};
+extern GdkEvent tg_event;
+struct _GtkTooltip {
+  GObject base;
+  char *text;
+  GtkWidget *child;
+  GdkRectangle area;
+  gboolean has;
+};
+GtkTooltip *tg_tooltip(void);
 
 typedef struct {
   struct wl_buffer *buf;
@@ -100,6 +127,7 @@ struct Win {
       *header;
   GtkApplication *app;
   GSimpleActionGroup *actions;
+  GdkSurface *surface;
   char *title;
   struct wl_surface *surf;
   struct xdg_surface *xs;
@@ -127,7 +155,7 @@ struct _GtkApplication {
 struct _GtkEventController {
   GObject base;
   int type, phase;
-  guint button, state;
+  guint button, state, cur;
   gboolean claimed, inside;
   GType drop;
   GSList *shortcuts;
@@ -135,7 +163,7 @@ struct _GtkEventController {
   double x, y;
   int actions;
 };
-enum { C_KEY, C_FOCUS, C_MOTION, C_CLICK, C_SHORTCUT, C_DROP, C_DRAG };
+enum { C_KEY, C_FOCUS, C_MOTION, C_CLICK, C_SHORTCUT, C_DROP, C_DRAG, C_SCROLL, C_ZOOM, C_LAST };
 
 struct _GtkShortcutTrigger {
   int n;
@@ -153,7 +181,8 @@ struct _GtkShortcut {
 
 struct _GtkAdjustment {
   GObject base;
-  double value, upper, page;
+  double value, lower, upper, page, step, pageinc;
+  gboolean raw;
   GtkWidget *w;
 };
 struct _GdkTexture {
@@ -343,7 +372,8 @@ void tg_restyle(GtkWidget *w);
 void tg_box(cairo_t *cr, const Style *s, double x, double y, double w,
             double h);
 void tg_round(cairo_t *cr, double x, double y, double w, double h, double r);
-void tg_css_add(const char *css);
+void tg_css_add(const char *css, gconstpointer owner);
+void tg_css_drop(gconstpointer owner);
 void tg_font(PangoLayout *l, const Style *s);
 void tg_rgba(cairo_t *cr, const GdkRGBA *c, double mul);
 
@@ -385,6 +415,7 @@ void ls_free(GtkWidget *w);
 void ls_focus(GtkWidget *w, gboolean in);
 
 gboolean wl_up(void);
+void wl_sync(void);
 void wl_show(Win *w);
 void wl_hide(Win *w);
 void wl_title(Win *w);
@@ -423,6 +454,7 @@ void tg_track(GtkWidget *w);
 void tg_show_child(GtkWidget *w, gboolean on);
 gboolean tg_bound(GtkWidget *w);
 void tg_bar_buttons(GtkWidget *bar);
+void tg_bar_only_close(GtkWidget *w);
 void tg_row_index_changed(GtkWidget *w);
 gboolean ls_scrolled(GtkWidget *w);
 gboolean ls_header_hit(GtkWidget *w, double y);
@@ -435,5 +467,5 @@ struct _GtkListItem {
   GtkWidget *child;
   gpointer item;
   guint pos;
-  gboolean bound;
+  gboolean bound, nosel;
 };

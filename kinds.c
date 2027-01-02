@@ -123,7 +123,7 @@ static void box_allocate(GtkWidget *w, int x, int y, int width, int height) {
 
 static GtkWidget *make_box(int kind, int horiz, int spacing) {
   GtkWidget *w = tg_new(kind, NULL);
-  Box *b = w->p = g_new0(Box, 1);
+  Box *b = w->p ? w->p : (w->p = g_new0(Box, 1));
   b->horiz = horiz;
   b->spacing = spacing;
   return w;
@@ -467,6 +467,7 @@ void gtk_label_set_markup(GtkLabel *w, const char *m) {
     ((Label *)w->p)->field = v;                                                \
     label_dirty(w, TRUE);                                                      \
   }
+LSET(use_markup, gboolean, markup)
 LSET(ellipsize, PangoEllipsizeMode, ellipsize)
 LSET(justify, GtkJustification, justify)
 LSET(lines, int, lines)
@@ -842,7 +843,12 @@ void gtk_popover_popup(GtkPopover *w) {
       tg_detach(w->first);
     GtkWidget *b = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     fill(b, p->m, w);
-    tg_attach(w, b, NULL);
+    GtkWidget *sw = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(sw, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(sw, TRUE);
+    gtk_scrolled_window_set_child(sw, b);
+    sw->vexpand = 1;
+    tg_attach(w, sw, NULL);
   }
   int x, y;
   tg_abs(n->transient, &x, &y);
@@ -1094,23 +1100,43 @@ const char *gtk_stack_get_visible_child_name(GtkStack *s) {
   Page *p = page_of(((Stack *)s->p)->cur);
   return p ? p->name : NULL;
 }
-void gtk_stack_set_visible_child_name(GtkStack *s, const char *name) {
+void gtk_stack_set_visible_child(GtkStack *s, GtkWidget *c) {
   Stack *st = s->p;
+  GtkWidget *old = st->cur;
+  if (c == old)
+    return;
+  st->cur = c;
+  if (old)
+    tg_show_child(old, FALSE);
+  if (c)
+    tg_show_child(c, TRUE);
+  tg_layout(s);
+  tg_draw(s);
+  stack_changed(s);
+  g_object_notify(G_OBJECT(s), "visible-child-name");
+}
+void gtk_stack_set_visible_child_name(GtkStack *s, const char *name) {
   for (GtkWidget *c = s->first; c; c = c->next) {
     Page *p = page_of(c);
-    if (!p || g_strcmp0(p->name, name) || c == st->cur)
-      continue;
-    GtkWidget *old = st->cur;
-    st->cur = c;
-    if (old)
-      tg_show_child(old, FALSE);
-    tg_show_child(c, TRUE);
-    tg_layout(s);
-    tg_draw(s);
-    stack_changed(s);
-    g_object_notify(G_OBJECT(s), "visible-child-name");
-    return;
+    if (p && !g_strcmp0(p->name, name)) {
+      gtk_stack_set_visible_child(s, c);
+      return;
+    }
   }
+}
+GtkWidget *gtk_stack_get_visible_child(GtkStack *s) {
+  return ((Stack *)s->p)->cur;
+}
+void gtk_stack_add_child(GtkStack *s, GtkWidget *c) {
+  gtk_stack_add_titled(s, c, NULL, NULL);
+}
+void gtk_stack_remove(GtkStack *s, GtkWidget *c) {
+  if (c->parent != s)
+    return;
+  if (((Stack *)s->p)->cur == c)
+    gtk_stack_set_visible_child(s, c->prev ? c->prev : c->next);
+  c->shown = 1;
+  tg_detach(c);
 }
 void gtk_stack_set_transition_type(GtkStack *s, GtkStackTransitionType t) {
   (void)s, (void)t;
@@ -1197,11 +1223,11 @@ int gtk_notebook_append_page(GtkNotebook *w, GtkWidget *c, GtkWidget *label) {
   return n;
 }
 
-static GType adj_type(void) {
+GType gtk_adjustment_get_type(void) {
   static GType t;
   if (!t) {
     t = g_type_register_static(
-        G_TYPE_OBJECT, "GtkAdjustment",
+        G_TYPE_INITIALLY_UNOWNED, "GtkAdjustment",
         &(GTypeInfo){.class_size = sizeof(GObjectClass),
                      .instance_size = sizeof(GtkAdjustment)},
         0);
@@ -1215,12 +1241,44 @@ static GType adj_type(void) {
 double gtk_adjustment_get_value(GtkAdjustment *a) { return a->value; }
 double gtk_adjustment_get_upper(GtkAdjustment *a) { return a->upper; }
 double gtk_adjustment_get_page_size(GtkAdjustment *a) { return a->page; }
+double gtk_adjustment_get_lower(GtkAdjustment *a) { return a->lower; }
+double gtk_adjustment_get_step_increment(GtkAdjustment *a) { return a->step; }
+double gtk_adjustment_get_page_increment(GtkAdjustment *a) {
+  return a->pageinc;
+}
+#define ASET(fn, field)                                                        \
+  void gtk_adjustment_set_##fn(GtkAdjustment *a, double v) {                   \
+    if (a->field == v)                                                         \
+      return;                                                                  \
+    a->field = v;                                                              \
+    if (a->w)                                                                  \
+      tg_draw(a->w);                                                           \
+    g_signal_emit_by_name(a, "changed");                                       \
+  }
+ASET(lower, lower)
+ASET(upper, upper)
+ASET(page_size, page)
+ASET(step_increment, step)
+ASET(page_increment, pageinc)
+GtkAdjustment *gtk_adjustment_new(double value, double lower, double upper,
+                                  double step, double page_inc, double page) {
+  GtkAdjustment *a = g_object_new(gtk_adjustment_get_type(), NULL);
+  a->raw = TRUE;
+  a->lower = lower, a->upper = upper, a->page = page;
+  a->step = step, a->pageinc = page_inc;
+  a->value = CLAMP(value, lower, MAX(lower, upper - page));
+  return a;
+}
 void gtk_adjustment_set_value(GtkAdjustment *a, double v) {
-  v = floor(CLAMP(v, 0, MAX(0, a->upper - a->page)));
+  v = CLAMP(v, a->lower, MAX(a->lower, a->upper - a->page));
+  if (!a->raw)
+    v = floor(v);
   if (v == a->value)
     return;
   a->value = v;
-  if (a->w)
+  if (a->w && a->raw)
+    tg_draw(a->w);
+  else if (a->w)
     tg_scroll_child(a->w);
   g_signal_emit_by_name(a, "value-changed");
 }
@@ -1236,8 +1294,8 @@ void gtk_adjustment_clamp_page(GtkAdjustment *a, double lo, double hi) {
 GtkWidget *gtk_scrolled_window_new(void) {
   GtkWidget *w = tg_new(K_SCROLLED, NULL);
   Scrolled *s = w->p = g_new0(Scrolled, 1);
-  s->h = g_object_new(adj_type(), NULL);
-  s->v = g_object_new(adj_type(), NULL);
+  s->h = g_object_ref_sink(g_object_new(gtk_adjustment_get_type(), NULL));
+  s->v = g_object_ref_sink(g_object_new(gtk_adjustment_get_type(), NULL));
   s->h->w = s->v->w = w;
   s->hp = s->vp = GTK_POLICY_AUTOMATIC;
   s->minh = s->maxh = -1;
@@ -1252,8 +1310,20 @@ GtkAdjustment *gtk_scrolled_window_get_vadjustment(GtkScrolledWindow *w) {
 void gtk_scrolled_window_set_child(GtkScrolledWindow *w, GtkWidget *c) {
   if (w->first)
     tg_detach(w->first);
+  Scrolled *s = w->p;
+  s->h->raw = s->v->raw =
+      c && G_TYPE_CHECK_INSTANCE_TYPE(c, GTK_TYPE_SCROLLABLE);
   if (c)
     tg_attach(w, c, NULL);
+  if (s->v->raw)
+    g_object_set(c, "hadjustment", s->h, "vadjustment", s->v, NULL);
+}
+GtkWidget *gtk_scrolled_window_get_child(GtkScrolledWindow *w) {
+  return w->first;
+}
+void gtk_scrolled_window_set_kinetic_scrolling(GtkScrolledWindow *w,
+                                               gboolean on) {
+  (void)w, (void)on;
 }
 void gtk_scrolled_window_set_policy(GtkScrolledWindow *w, GtkPolicyType h,
                                     GtkPolicyType v) {
@@ -1278,7 +1348,9 @@ void gtk_scrolled_window_set_propagate_natural_height(GtkScrolledWindow *w,
 static void scrolled_measure(GtkWidget *w, int o, int f, int *min, int *nat) {
   const Scrolled *s = w->p;
   int a = 0, b = 0;
-  if (w->first)
+  if (s->v->raw)
+    a = b = 32;
+  else if (w->first)
     tg_measure(w->first, o, f, &a, &b);
   if (!o) {
     *min = s->hp == GTK_POLICY_NEVER ? a : MIN(a, 32);
@@ -1316,6 +1388,10 @@ static void scrolled_allocate(GtkWidget *w, int x, int y, int width,
   GtkWidget *c = w->first;
   if (!c || !c->visible)
     return;
+  if (s->v->raw) {
+    tg_allocate(c, x, y, width, height);
+    return;
+  }
   int mw, nw, mh, nh, cw = width, ch = height;
   tg_measure(c, 0, -1, &mw, &nw);
   if (s->hp != GTK_POLICY_NEVER)
@@ -1368,7 +1444,8 @@ static void scrolled_paint(GtkWidget *w, cairo_t *cr) {
     cairo_set_source_rgba(cr, .46, .49, .65, s->drag ? 1 : .7);
     cairo_fill(cr);
   }
-  if (s->hp != GTK_POLICY_NEVER && s->h->upper > s->h->page) {
+  if (s->hp != GTK_POLICY_NEVER && s->hp != GTK_POLICY_EXTERNAL &&
+      s->h->upper > s->h->page) {
     double k = MAX(24, w->w * s->h->page / s->h->upper),
            x = (w->w - k) * s->h->value / (s->h->upper - s->h->page);
     tg_round(cr, x + 1, w->h - 7, k - 2, 5, 3);
@@ -1381,6 +1458,8 @@ void tg_scroll_to(GtkWidget *w, int x, int y, int width, int height) {
   for (GtkWidget *i = w; i->parent; i = i->parent) {
     if (i->parent->kind == K_SCROLLED && i->parent->first == i) {
       Scrolled *s = i->parent->p;
+      if (s->v->raw)
+        return;
       if (s->v->page > 0)
         gtk_adjustment_clamp_page(s->v, y + i->mt, y + height + i->mt);
       if (s->h->page > 0 && s->h->upper > s->h->page)
@@ -1453,6 +1532,14 @@ void tg_bar_buttons(GtkWidget *w) {
     tg_attach(h->buttons, b, NULL);
   }
   tg_attach(h->end, h->buttons, NULL);
+}
+
+void tg_bar_only_close(GtkWidget *w) {
+  const Header *h = w->p;
+  if (w->kind != K_HEADERBAR || !h->buttons)
+    return;
+  gtk_widget_set_visible(h->buttons->first, FALSE);
+  gtk_widget_set_visible(h->buttons->first->next, FALSE);
 }
 
 static void header_measure(GtkWidget *w, int o, int f, int *min, int *nat) {
@@ -2021,6 +2108,10 @@ static void pick_child(GtkWidget *w, GtkWidget *c) {
 void tg_measure_kind(GtkWidget *w, int o, int f, int *min, int *nat) {
   GtkWidget *c = w->first;
   int a = 0, b = 0;
+  if (GTK_WIDGET_GET_CLASS(w)->measure) {
+    GTK_WIDGET_GET_CLASS(w)->measure(w, (GtkOrientation)o, f, min, nat, &a, &b);
+    return;
+  }
   switch (w->kind) {
   case K_BOX:
   case K_NOTEBOOK:
@@ -2154,6 +2245,10 @@ void tg_allocate_kind(GtkWidget *w, int width, int height) {
   GtkWidget *c = w->first;
   width = MAX(0, width - x - s->pad[1] - s->bw);
   height = MAX(0, height - y - s->pad[2] - s->bw);
+  if (GTK_WIDGET_GET_CLASS(w)->size_allocate) {
+    GTK_WIDGET_GET_CLASS(w)->size_allocate(w, width, height, -1);
+    return;
+  }
   switch (w->kind) {
   case K_BOX:
   case K_NOTEBOOK:
